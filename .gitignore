@@ -4,3 +4,7 @@ dist/
 .raya/
 .DS_Store
 npm-debug.log*
+target/
+# Reference projects kept locally. Ideas only, no code from them.
+OpenUltron/
+OpenJarvis/
