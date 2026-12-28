@@ -1,0 +1,22 @@
+[package]
+name = "raya"
+description = "Raya, an assistant that lives on your computer and does things on it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# On Windows and Linux: speech on the graphics card. Building needs the Vulkan SDK.
+vulkan = ["raya-voice/vulkan"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+raya-brain.workspace = true
+raya-core.workspace = true
+raya-hands.workspace = true
+raya-voice.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

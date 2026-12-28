@@ -175,7 +175,8 @@ impl Run<'_> {
     }
 }
 
-fn describe(step: &Step, screen: &Screen) -> String {
+/// A step in words.
+pub fn describe(step: &Step, screen: &Screen) -> String {
     let named = |n: usize| screen.item(n).map_or_else(|| format!("item {n}"), |i| format!("{} \"{}\"", i.role.name(), short(&i.name, 60)));
     match step {
         Step::Click { item, .. } => format!("click {}", named(*item)),

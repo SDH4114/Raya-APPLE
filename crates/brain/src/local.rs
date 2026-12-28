@@ -120,6 +120,8 @@ fn unpack(archive: &Path, to: &Path) -> Result<()> {
     // Some of the archives have a folder around everything.
     let inner = fs::read_dir(&beside)?.flatten().map(|e| e.path()).find(|p| p.is_dir() && p.join("LICENSE").is_file());
     fs::rename(inner.as_ref().unwrap_or(&beside), to)?;
+    // Empty by now, or gone.
+    let _ = fs::remove_dir(&beside);
     Ok(())
 }
 

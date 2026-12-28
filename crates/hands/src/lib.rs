@@ -12,7 +12,7 @@ mod system;
 #[path = "windows.rs"]
 mod system;
 
-pub use computer::{means, open_address};
+pub use computer::{end_orphans, means, open_address};
 pub use input::{Hands, Watch};
 /// Each system has the same functions.
 pub use system::{ask_to_drive, can_drive, close, front, installed, is_open, lock, open, set_muted, set_volume, volume};

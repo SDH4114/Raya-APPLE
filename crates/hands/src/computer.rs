@@ -3,7 +3,8 @@
 use crate::quiet;
 use anyhow::{Result, bail};
 use raya_core::budget::Means;
-use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+use std::path::Path;
+use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
 
 /// Memory and battery right now.
 pub fn means() -> Means {
@@ -30,6 +31,20 @@ pub fn is_running(name: &str) -> bool {
         let process = process.strip_suffix(".exe").unwrap_or(&process);
         process.eq_ignore_ascii_case(name) || cfg!(target_os = "linux") && process.len() == 15 && name.to_lowercase().starts_with(&process.to_lowercase())
     })
+}
+
+/// Ends programs started from `folder` that were left behind when the one that started them crashed.
+pub fn end_orphans(folder: &Path) {
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
+    let own = std::env::current_exe().ok();
+    for process in system.processes().values().filter(|p| p.exe().is_some_and(|e| e.starts_with(folder))) {
+        let parent = process.parent().and_then(|id| system.process(id)).and_then(|p| p.exe());
+        // Another Raya may be at work, from the command line for one.
+        if parent.is_none() || parent.and_then(Path::file_name) != own.as_deref().and_then(Path::file_name) {
+            process.kill();
+        }
+    }
 }
 
 /// In the user's own browser.

@@ -17,6 +17,18 @@ The very first start took 13.8 s.
 
 So: the 2B model answers and uses tools but never drives; the 4B one drives one action at a time; services write several steps at once. Ten windows are few, and all were made up: enough to rule the 2B model out, not to promise anything for the 4B one.
 
+## Speech
+
+Ten short requests (7 Russian, 3 English), spoken fast by the system's voices, with noise at 8 dB. All three understood the same phrases without noise nearly perfectly.
+
+| | GigaAM Multilingual v2 | Whisper Large v3 Turbo | Whisper Small |
+|---|---|---|---|
+| Requests understood well enough to carry out | 8 of 10 | 5 of 10 | 2 of 10 |
+| Time for one, after the first | 0.05–0.2 s | 0.8 s | 0.2–0.3 s |
+| File | 465 MB | 536 MB | 172 MB |
+
+GigaAM got six of the seven Russian ones word for word and wrote “хрон” for “хром” in the last. It knows 21 languages; for the rest there is Whisper Turbo. Synthetic voices aren't people: how it does with a real microphone still has to be tried.
+
 ## The first version
 
 `raya --version`, TypeScript on Node 22: 0.35 s, 132 MB.
