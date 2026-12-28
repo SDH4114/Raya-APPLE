@@ -2,6 +2,9 @@
 
 mod computer;
 mod input;
+mod picture;
+#[cfg(target_os = "linux")]
+mod shortcut;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod system;
@@ -12,10 +15,23 @@ mod system;
 #[path = "windows.rs"]
 mod system;
 
-pub use computer::{end_orphans, means, open_address};
+pub use computer::{means, open_address};
 pub use input::{Hands, Watch};
+pub use picture::Picture;
+#[cfg(target_os = "linux")]
+pub use shortcut::watch_shortcut;
+#[cfg(windows)]
+pub use system::alert;
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use system::read;
 /// Each system has the same functions.
-pub use system::{ask_to_drive, can_drive, close, front, installed, is_open, lock, open, set_muted, set_volume, volume};
+pub use system::{
+    ask_to_drive, ask_to_see, can_drive, can_see, close, front, front_app, has_mouse_and_keys, installed, is_open, lock, open, picture,
+    set_muted, set_volume, volume,
+};
+#[cfg(target_os = "linux")]
+pub use system::{get_ready, is_full_screen};
 
 use std::process::{Command, Stdio};
 

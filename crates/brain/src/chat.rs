@@ -17,6 +17,10 @@ pub struct Endpoint {
     pub model: String,
     /// It runs on this computer: what is said to it goes nowhere.
     pub is_local: bool,
+    /// It may understand pictures. Whether it really does shows when it gets one.
+    pub sees: bool,
+    /// Too small to choose tools by itself, or to use windows.
+    pub is_small: bool,
 }
 
 /// Keys stay out of logs.
@@ -43,6 +47,8 @@ pub struct Answer {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tools<'a> {
     None,
+    /// None, and the likeliest words: the same request has to be sorted the same way each time.
+    Sorting,
     May(&'a [Value]),
     /// Exactly one has to be used.
     Must(&'a [Value]),
@@ -54,10 +60,29 @@ pub trait Mind {
     fn answer(&mut self, messages: &[Value], tools: Tools, on_text: &mut dyn FnMut(&str) -> bool) -> Result<Answer>;
     /// Whether it can be trusted to write several steps at once.
     fn is_strong(&self) -> bool;
-    /// Whether it can drive apps at all (docs/benchmarks.md).
-    fn can_drive(&self) -> bool {
-        true
+    /// Whether it's too small to choose tools by itself, or to drive apps at all (docs/benchmarks.md).
+    fn is_small(&self) -> bool {
+        false
     }
+    /// Whether pictures mean anything to it.
+    fn can_see(&self) -> bool {
+        false
+    }
+}
+
+/// A message with a picture in it. `address` is one that starts with `data:`.
+pub fn with_picture(text: &str, address: &str) -> Value {
+    let picture = json!({ "type": "image_url", "image_url": { "url": address } });
+    json!({ "role": "user", "content": [picture, { "type": "text", "text": text }] })
+}
+
+/// The same message without its picture. Pictures are large, old by the next request, and nobody's business later.
+pub fn without_picture(message: &Value) -> Value {
+    let Some(parts) = message["content"].as_array() else { return message.clone() };
+    let mut message = message.clone();
+    let text: Vec<&str> = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+    message["content"] = json!(text.join("\n"));
+    message
 }
 
 pub struct Chat {
@@ -82,7 +107,7 @@ impl Chat {
         let messages: Vec<Value> = if self.endpoint.is_local { messages.to_vec() } else { messages.iter().map(covered).collect() };
         let mut body = json!({ "model": self.endpoint.model, "messages": messages, "stream": true });
         match tools {
-            Tools::None => (),
+            Tools::None | Tools::Sorting => (),
             Tools::May(tools) => body["tools"] = json!(tools),
             Tools::Must(tools) => {
                 body["tools"] = json!(tools);
@@ -90,7 +115,7 @@ impl Chat {
             }
         }
         if self.endpoint.is_local {
-            body["temperature"] = json!(if matches!(tools, Tools::Must(_)) { 0.0 } else { 0.3 });
+            body["temperature"] = json!(if matches!(tools, Tools::Must(_) | Tools::Sorting) { 0.0 } else { 0.3 });
             body["max_tokens"] = json!(800);
             // Small models think long and to little use.
             body["chat_template_kwargs"] = json!({ "enable_thinking": false });
@@ -100,12 +125,18 @@ impl Chat {
     }
 }
 
+/// How the address of a picture starts that is itself the picture.
+pub const PICTURE: &str = "data:image/jpeg;base64,";
+
 fn covered(message: &Value) -> Value {
     match message {
         Value::String(text) => Value::String(redact(text)),
         Value::Array(parts) => parts.iter().map(covered).collect(),
         // Names of tools and roles are safe, and so are ids, which must stay as they are.
-        Value::Object(fields) => fields.iter().map(|(k, v)| (k.clone(), if k == "id" || k == "tool_call_id" { v.clone() } else { covered(v) })).collect(),
+        Value::Object(fields) => {
+            let is_kept = |k: &str, v: &Value| matches!(k, "id" | "tool_call_id") || v.as_str().is_some_and(|v| v.starts_with(PICTURE));
+            fields.iter().map(|(k, v)| (k.clone(), if is_kept(k, v) { v.clone() } else { covered(v) })).collect()
+        }
         other => other.clone(),
     }
 }
@@ -122,6 +153,12 @@ impl Mind for Chat {
         let mut body = response.into_body();
         if status != 200 {
             let text = body.read_to_string().unwrap_or_default();
+            // Not every model of a service knows pictures, and nothing says which do.
+            if self.endpoint.sees && matches!(status, 400 | 404 | 415 | 422) && messages.iter().any(|m| m["content"].is_array()) {
+                self.endpoint.sees = false;
+                let messages: Vec<Value> = messages.iter().map(without_picture).collect();
+                return self.answer(&messages, tools, on_text);
+            }
             bail!("{}", refusal(status, &text));
         }
         let mut parts = Parts::default();
@@ -150,8 +187,11 @@ impl Mind for Chat {
     fn is_strong(&self) -> bool {
         !self.endpoint.is_local
     }
-    fn can_drive(&self) -> bool {
-        self.endpoint.model != crate::local::model(raya_core::budget::Size::Small).name
+    fn is_small(&self) -> bool {
+        self.endpoint.is_small
+    }
+    fn can_see(&self) -> bool {
+        self.endpoint.sees
     }
 }
 
@@ -215,7 +255,11 @@ impl Parts {
         let seen = without_thoughts(&self.text);
         // "<thi" may still become a thought.
         let is_unsure = |cut: usize| seen.is_char_boundary(cut) && THINKS.0.starts_with(&seen[cut..]) && cut < seen.len();
-        let end = if is_over { seen.len() } else { (seen.len().saturating_sub(THINKS.0.len())..seen.len()).find(|c| is_unsure(*c)).unwrap_or(seen.len()) };
+        let end = if is_over {
+            seen.len()
+        } else {
+            (seen.len().saturating_sub(THINKS.0.len())..seen.len()).find(|c| is_unsure(*c)).unwrap_or(seen.len())
+        };
         let new = seen.get(self.told..end).unwrap_or_default().to_string();
         self.told = self.told.max(end);
         new
@@ -265,9 +309,11 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>> {
 
 /// A message with the results of tools goes back with the calls that asked for them.
 pub fn with_calls(answer: &Answer) -> Value {
-    let calls: Vec<Value> = answer.calls.iter().map(|c| {
-        json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.args.to_string() } })
-    }).collect();
+    let calls: Vec<Value> = answer
+        .calls
+        .iter()
+        .map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.args.to_string() } }))
+        .collect();
     let mut message = json!({ "role": "assistant", "content": answer.text });
     if !calls.is_empty() {
         message["tool_calls"] = json!(calls);
@@ -278,7 +324,11 @@ pub fn with_calls(answer: &Answer) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::{Read, Write}, net::TcpListener, thread};
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
 
     fn text(piece: &str) -> Value {
         json!({ "choices": [{ "delta": { "content": piece } }] })
@@ -287,7 +337,8 @@ mod tests {
     #[test]
     fn thoughts_are_not_shown() {
         let mut parts = Parts::default();
-        let shown: Vec<String> = ["Hi <", "b> <thi", "nk>secret", "</thi", "nk>\n\nthe", "re <"].iter().map(|p| parts.add(&text(p))).collect();
+        let shown: Vec<String> =
+            ["Hi <", "b> <thi", "nk>secret", "</thi", "nk>\n\nthe", "re <"].iter().map(|p| parts.add(&text(p))).collect();
         assert_eq!(shown.concat(), "Hi <b> there ");
         let (answer, rest) = parts.finish();
         assert_eq!((answer.text.as_str(), rest.as_str()), ("Hi <b> there <", "<"));
@@ -310,9 +361,14 @@ mod tests {
     /// A server that gives one answer, and what it was asked.
     fn server(status: &str, body: &str) -> (String, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/v1", listener.local_addr().unwrap());
-        let reply = format!("HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        let asked = thread::spawn(move || {
+        (format!("http://{}/v1", listener.local_addr().unwrap()), serve(listener, status, body))
+    }
+    fn serve(listener: TcpListener, status: &str, body: &str) -> thread::JoinHandle<String> {
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let (mut got, mut buffer) = (vec![], [0; 4096]);
             loop {
@@ -320,7 +376,8 @@ mod tests {
                 got.extend(&buffer[..n]);
                 let text = String::from_utf8_lossy(&got).into_owned();
                 let is_whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                    let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()));
+                    let length =
+                        head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()));
                     length.map_or(text.ends_with("0\r\n\r\n"), |length: usize| body.len() >= length)
                 });
                 if n == 0 || is_whole {
@@ -328,22 +385,60 @@ mod tests {
                     return text;
                 }
             }
-        });
-        (url, asked)
+        })
     }
     fn chat(url: String, is_local: bool) -> Chat {
-        Chat::new(Endpoint { url, key: Some("k123".into()), model: "m".into(), is_local })
+        Chat::new(Endpoint { url, key: Some("k123".into()), model: "m".into(), is_local, sees: true, is_small: false })
+    }
+
+    #[test]
+    fn sorting_leaves_nothing_to_chance() {
+        let mind = chat("http://x/v1".into(), true);
+        let sorting = mind.body(&[], Tools::Sorting);
+        assert!(sorting["temperature"] == 0.0 && sorting.get("tools").is_none());
+        assert_ne!(mind.body(&[], Tools::None)["temperature"], 0.0, "talk that never changes is dull");
     }
 
     #[test]
     fn a_whole_answer_over_the_network() {
-        let (url, asked) = server("200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"При\"}}]}\n\n: ping\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"вет\"}}]}\n\ndata: [DONE]\n\n");
+        let (url, asked) = server(
+            "200 OK",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"При\"}}]}\n\n: ping\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"вет\"}}]}\n\ndata: [DONE]\n\n",
+        );
         let mut told = String::new();
         let messages = [json!({ "role": "user", "content": "my card is 4111 1111 1111 1111" })];
-        let answer = chat(url, false).answer(&messages, Tools::None, &mut |t| { told.push_str(t); true }).unwrap();
+        let answer = chat(url, false)
+            .answer(&messages, Tools::None, &mut |t| {
+                told.push_str(t);
+                true
+            })
+            .unwrap();
         assert_eq!((answer.text.as_str(), told.as_str()), ("Привет", "Привет"));
         let asked = asked.join().unwrap();
         assert!(asked.contains("Bearer k123") && asked.contains("[hidden]") && !asked.contains("4111"));
+    }
+
+    #[test]
+    fn a_model_without_eyes_gets_the_words_alone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let first = serve(listener.try_clone().unwrap(), "400 Bad Request", r#"{"error":{"message":"no image input"}}"#);
+        let mut mind = chat(url, false);
+        assert!(mind.can_see());
+        // What looks like a card's number in a picture is only the picture.
+        let picture = format!("{PICTURE}4111111111111111AAAA");
+        let messages = [with_picture("what is this", &picture)];
+        let second = thread::spawn(move || {
+            let asked = first.join().unwrap();
+            (
+                asked,
+                serve(listener, "200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"A cat\"}}]}\n\ndata: [DONE]\n\n").join().unwrap(),
+            )
+        });
+        let answer = mind.answer(&messages, Tools::None, &mut |_| true).unwrap();
+        let (with, without) = second.join().unwrap();
+        assert!(answer.text == "A cat" && !mind.can_see());
+        assert!(with.contains(&picture) && !without.contains("data:image") && without.contains("what is this"));
     }
 
     #[test]

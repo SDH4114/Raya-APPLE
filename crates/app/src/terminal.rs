@@ -1,18 +1,27 @@
 //! Raya from the command line.
 
-use crate::raya::{Face, Raya, Status};
+use crate::{
+    hearing::speech,
+    raya::{Face, Raya, Status},
+    window,
+};
 use anyhow::{Context, Result, bail};
-use raya_brain::{local, services};
+use raya_brain::{
+    local::{self, Which},
+    services,
+};
 use raya_core::{
     budget::Size,
     files,
     settings::{Keys, Prefers, Settings},
 };
-use raya_voice::ears;
+use raya_voice::{ears, lively};
 use std::{
     io::{self, IsTerminal, Write},
     path::Path,
     process::ExitCode,
+    thread,
+    time::Duration,
 };
 
 const HELP: &str = "Raya, an assistant that lives on your computer and does things on it.
@@ -26,6 +35,7 @@ const HELP: &str = "Raya, an assistant that lives on your computer and does thin
   raya local                    keeps everything on this computer from now on
   raya learned                  what she can repeat without a model
   raya status                   what she uses and whether it works
+  raya --open, raya --listen    for a shortcut of your desktop's own, when hers doesn't work
 
 Services: ";
 
@@ -34,26 +44,37 @@ const BLUE: &str = "\x1b[38;2;64;140;255m";
 const DIM: &str = "\x1b[2m";
 const END: &str = "\x1b[0m";
 
+#[derive(Default)]
 struct Terminal {
     has_text: bool,
+    is_mid_line: bool,
+    has_driven: bool,
 }
 
 impl Terminal {
-    fn note(&self, text: &str) {
+    fn note(&mut self, text: &str) {
+        if std::mem::take(&mut self.is_mid_line) {
+            println!();
+        }
         if io::stderr().is_terminal() { eprintln!("{DIM}{text}{END}") } else { eprintln!("{text}") }
     }
 }
 
 impl Face for Terminal {
     fn status(&mut self, status: Status) {
+        self.has_driven |= status == Status::Driving;
         match status {
             Status::Waking => self.note("Waking the model…"),
-            Status::Driving => self.note("Using the computer. Press Esc twice or take the mouse to stop."),
+            Status::Driving if raya_hands::has_mouse_and_keys() => {
+                self.note("Using the computer. Press Esc twice or take the mouse to stop.")
+            }
+            Status::Driving => self.note("Using the computer. Press Ctrl+C to stop."),
             Status::Thinking => (),
         }
     }
     fn text(&mut self, piece: &str) {
         self.has_text = true;
+        self.is_mid_line = !piece.ends_with('\n');
         print!("{piece}");
         let _ = io::stdout().flush();
     }
@@ -81,6 +102,11 @@ pub fn run() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error:#}");
+            // Started with a click there is no console to read it in.
+            #[cfg(windows)]
+            if arguments.is_empty() {
+                raya_hands::alert(&crate::words::translate(&format!("{error:#}"), crate::words::own(&Settings::default())));
+            }
             ExitCode::FAILURE
         }
     }
@@ -91,7 +117,14 @@ fn dispatch(arguments: &[String]) -> Result<()> {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words[..] {
         [ears::ARGUMENT, model] => ears::serve(Path::new(model), io::stdin(), io::stdout()),
-        [] | ["help" | "--help" | "-h"] => {
+        [lively::ARGUMENT, library, model] => {
+            lively::serve(&lively::Files { library: library.into(), model: model.into() }, io::stdin(), io::stdout())
+        }
+        [] => window::run(&home, false),
+        ["--quiet"] => window::run(&home, true),
+        ["--open"] => window::ask_running("open"),
+        ["--listen"] => window::ask_running("listen"),
+        ["help" | "--help" | "-h"] => {
             let services: Vec<&str> = services::ALL.iter().map(|s| s.id).collect();
             println!("{HELP}{}", services.join(", "));
             Ok(())
@@ -102,8 +135,9 @@ fn dispatch(arguments: &[String]) -> Result<()> {
         }
         ["status"] => status(&home),
         ["setup"] => setup(&home, None),
-        ["setup", "small"] => setup(&home, Some(Size::Small)),
-        ["setup", "middle"] => setup(&home, Some(Size::Middle)),
+        ["setup", "small"] => setup(&home, Some(Which::Known(Size::Small))),
+        ["setup", "middle"] => setup(&home, Some(Which::Known(Size::Middle))),
+        ["setup", own] => setup(&home, Some(Which::Own((*own).into()))),
         ["connect", service] => connect(&home, service, None),
         ["connect", service, model] => connect(&home, service, Some(model)),
         ["local"] => {
@@ -123,10 +157,19 @@ fn dispatch(arguments: &[String]) -> Result<()> {
 }
 
 fn say(raya: &mut Raya, said: &str) -> Result<()> {
-    let mut terminal = Terminal { has_text: false };
-    let answer = raya.reply(said, &mut terminal)?;
+    let mut terminal = Terminal::default();
+    let answer = raya.reply(said, &mut terminal);
+    if cfg!(target_os = "linux") && terminal.has_driven {
+        // Chromium 159 crashes when whoever reads it is gone in the very moment it opens a page.
+        thread::sleep(Duration::from_millis(300));
+    }
+    let answer = answer?;
     // What came in pieces is there already.
-    if terminal.has_text { println!() } else { println!("{answer}") }
+    if terminal.has_text {
+        println!()
+    } else if !answer.is_empty() {
+        println!("{answer}")
+    }
     Ok(())
 }
 
@@ -146,15 +189,28 @@ fn chat(home: &Path) -> Result<()> {
     }
 }
 
-fn setup(home: &Path, wanted: Option<Size>) -> Result<()> {
+fn setup(home: &Path, wanted: Option<Which>) -> Result<()> {
     if !local::is_supported() {
         bail!("There is no local model for this kind of computer yet. Use a service, or Ollama: raya connect custom");
     }
-    let means = raya_hands::means();
+    let is_chosen = wanted.is_some();
     // What the computer can hold, not what is free at the moment.
-    let size = wanted.unwrap_or(if means.memory >= 15.5 { Size::Middle } else { Size::Small });
-    println!("{}: {:.1} GB", local::model(size).name, local::model(size).bytes as f64 / 1e9);
-    local::prepare(home, size, &mut progress)?;
+    let which = wanted.unwrap_or(Which::Known(if raya_hands::means().memory >= 15.5 { Size::Middle } else { Size::Small }));
+    match &which {
+        Which::Known(size) => println!("{}: {:.1} GB", which.name(), local::model(*size).bytes() as f64 / 1e9),
+        Which::Own(_) => println!("{}", which.name()),
+    }
+    local::prepare(home, &which, &mut progress)?;
+    if is_chosen {
+        // Asked for by name: that's the one to use, whatever else is there.
+        let mut settings = Settings::load(home)?;
+        settings.brain.local = match which {
+            Which::Known(Size::Small) => "small".into(),
+            Which::Known(Size::Middle) => "middle".into(),
+            Which::Own(name) => name,
+        };
+        settings.save(home)?;
+    }
     println!("\rReady. Try: raya what can you do");
     Ok(())
 }
@@ -168,7 +224,9 @@ fn progress(done: u64, all: u64) -> bool {
 }
 
 fn connect(home: &Path, id: &str, model: Option<&str>) -> Result<()> {
-    let service = services::find(id).with_context(|| format!("There is no service “{id}”. Known ones: {}", services::ALL.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")))?;
+    let service = services::find(id).with_context(|| {
+        format!("There is no service “{id}”. Known ones: {}", services::ALL.iter().map(|s| s.id).collect::<Vec<_>>().join(", "))
+    })?;
     let mut settings = Settings::load(home)?;
     let mut keys = Keys::load(home)?;
     if service.id == "custom" && settings.brain.url.is_empty() {
@@ -227,14 +285,15 @@ fn status(home: &Path) -> Result<()> {
     let brain = match services::connected(&settings.brain, &Keys::load(home)?) {
         Ok(Some(endpoint)) if settings.brain.prefers == Prefers::Auto => format!("{} ({})", endpoint.model, settings.brain.service),
         Err(error) if settings.brain.prefers == Prefers::Auto => error.to_string(),
-        _ => crate::minds::suited(home, &settings).map_or_else(|e| e.to_string(), |size| format!("{}, on this computer", local::model(size).name)),
+        _ => crate::minds::suited(home, &settings).map_or_else(|e| e.to_string(), |which| format!("{}, on this computer", which.name())),
     };
-    let speech = ears::model(&settings.voice.model, &settings.voice.languages);
-    // Only whole files get their name.
-    let has_speech = local::folder(home).join(speech.file).is_file();
+    let speech = speech(home, &settings);
     println!("Model:    {brain}");
-    println!("Speech:   {}{}", speech.name, if has_speech { "" } else { " (not downloaded)" });
-    println!("Windows:  {}", if raya_hands::can_drive() { "may be used" } else { "not allowed yet: the system's settings for accessibility" });
+    println!("Speech:   {}{}", speech.name, if speech.file.is_file() { "" } else { " (not downloaded)" });
+    println!(
+        "Windows:  {}",
+        if raya_hands::can_drive() { "may be used" } else { "not allowed yet: the system's settings for accessibility" }
+    );
     println!("Memory:   {:.1} of {:.1} GB free", means.free, means.memory);
     println!("Files:    {}", home.display());
     Ok(())

@@ -7,23 +7,29 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+jpeg-encoder = { version = "0.7", default-features = false, features = ["std", "simd"] }
 raya-core.workspace = true
 starship-battery = "0.10"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 core-foundation = "0.10"
 enigo = { version = "0.6", default-features = false }
 objc2 = "0.6"
+dispatch2 = "0.3"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace", "libc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSBundle", "NSURL", "NSError", "NSEnumerator"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGDataProvider", "CGDirectDisplay", "objc2"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "libc", "block2", "objc2-core-foundation", "objc2-core-graphics", "SCShareableContent", "SCScreenshotManager", "SCStream"] }
 
 [target.'cfg(windows)'.dependencies]
 enigo = { version = "0.6", default-features = false }
 uiautomation = "0.26"
 # The version uiautomation uses too.
 windows = { version = "0.101", features = [
-    "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Shutdown", "Win32_System_Variant",
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Shutdown", "Win32_System_Variant",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -4,7 +4,11 @@ pub mod assistant;
 pub mod chat;
 pub mod download;
 pub mod drive;
+mod kept;
+pub mod lively;
 pub mod local;
+mod mlx;
+pub mod own;
 pub mod services;
 pub mod web;
 

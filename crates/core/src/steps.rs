@@ -5,15 +5,46 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Step {
-    Click { item: usize, how: Click },
+    Click {
+        item: usize,
+        how: Click,
+    },
+    /// A place in the picture of the window, in thousandths of its width and height.
+    Point {
+        x: u16,
+        y: u16,
+        /// What the model takes it for.
+        what: String,
+    },
     /// Into an item, or into whatever has the focus.
-    Type { item: Option<usize>, text: String },
-    Press { keys: String },
-    Scroll { is_down: bool },
-    Open { what: String },
-    Wait { ms: u64 },
-    Say { text: String },
-    Done { text: String },
+    Type {
+        item: Option<usize>,
+        text: String,
+    },
+    Press {
+        keys: String,
+    },
+    Scroll {
+        is_down: bool,
+    },
+    /// Asks for a picture of the window: the list isn't enough.
+    Look,
+    Open {
+        what: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    Say {
+        text: String,
+    },
+    Done {
+        text: String,
+    },
+    /// Ends without the result.
+    Fail {
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +75,12 @@ impl Step {
                 };
                 Step::Click { item: number?.parse().ok()?, how }
             }
+            "point" => {
+                let before = rest.split('"').next().unwrap_or_default();
+                let mut numbers = before.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(str::parse::<u16>);
+                let (x, y) = (numbers.next()?.ok()?, numbers.next()?.ok()?);
+                (x <= 1000 && y <= 1000).then(|| Step::Point { x, y, what: quoted().unwrap_or_default() })?
+            }
             "type" => {
                 let before = rest.split('"').next().unwrap_or_default();
                 let item = before.split(|c: char| !c.is_ascii_digit()).find(|p| !p.is_empty());
@@ -51,10 +88,13 @@ impl Step {
             }
             "press" => Step::Press { keys: keys(rest)? },
             "scroll" => Step::Scroll { is_down: !rest.to_lowercase().contains("up") },
+            // "Look for the button" is an explanation.
+            "look" if rest.is_empty() => Step::Look,
             "open" => Step::Open { what: words()? },
             "wait" => Step::Wait { ms: number.and_then(|n| n.parse().ok()).unwrap_or(500).min(5_000) },
             "say" => Step::Say { text: words()? },
             "done" => Step::Done { text: words().unwrap_or_default() },
+            "fail" => Step::Fail { text: words().unwrap_or_default() },
             _ => return None,
         })
     }
@@ -62,7 +102,7 @@ impl Step {
     /// Whether the screen is likely another one afterwards, so that numbers from the old one mean nothing.
     pub fn changes_screen(&self) -> bool {
         match self {
-            Step::Click { .. } | Step::Open { .. } | Step::Scroll { .. } => true,
+            Step::Click { .. } | Step::Point { .. } | Step::Open { .. } | Step::Scroll { .. } => true,
             Step::Press { keys } => !matches!(keys.as_str(), "tab" | "left" | "right" | "up" | "down" | "backspace" | "home" | "end"),
             _ => false,
         }
@@ -90,20 +130,39 @@ fn unquote(text: &str) -> Option<String> {
 /// `Cmd + Shift + T` as `cmd+shift+t`; `None` for what isn't a key.
 fn keys(text: &str) -> Option<String> {
     let text: String = text.to_lowercase().chars().filter(|c| !c.is_whitespace() && *c != '"').collect();
-    let parts: Vec<&str> = text.split('+').map(|part| match part {
-        "command" | "⌘" | "meta" | "super" | "win" | "windows" => "cmd",
-        "control" => "ctrl",
-        "option" | "opt" => "alt",
-        "return" => "enter",
-        "esc" => "escape",
-        "del" => "delete",
-        "pgdn" | "page_down" => "pagedown",
-        "pgup" | "page_up" => "pageup",
-        other => other,
-    }).collect();
+    let parts: Vec<&str> = text
+        .split('+')
+        .map(|part| match part {
+            "command" | "⌘" | "meta" | "super" | "win" | "windows" => "cmd",
+            "control" => "ctrl",
+            "option" | "opt" => "alt",
+            "return" => "enter",
+            "esc" => "escape",
+            "del" => "delete",
+            "pgdn" | "page_down" => "pagedown",
+            "pgup" | "page_up" => "pageup",
+            other => other,
+        })
+        .collect();
     let (key, held) = parts.split_last()?;
     let is_key = key.chars().count() == 1
-        || matches!(*key, "enter" | "escape" | "tab" | "space" | "backspace" | "delete" | "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown")
+        || matches!(
+            *key,
+            "enter"
+                | "escape"
+                | "tab"
+                | "space"
+                | "backspace"
+                | "delete"
+                | "up"
+                | "down"
+                | "left"
+                | "right"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+        )
         || key.strip_prefix('f').and_then(|n| n.parse().ok()).is_some_and(|n: u8| (1..=12).contains(&n));
     (is_key && held.iter().all(|h| matches!(*h, "cmd" | "ctrl" | "alt" | "shift"))).then(|| parts.join("+"))
 }
@@ -142,15 +201,31 @@ mod tests {
         assert_eq!(step("press Command + Shift + T"), Step::Press { keys: "cmd+shift+t".into() });
         assert_eq!(step("Press Return"), Step::Press { keys: "enter".into() });
         assert_eq!(step("scroll up"), Step::Scroll { is_down: false });
+        assert_eq!(step(r#"point 512, 300 "2 arrows""#), Step::Point { x: 512, y: 300, what: "2 arrows".into() });
+        assert_eq!(step("look"), Step::Look);
         assert_eq!(step("open Safari"), Step::Open { what: "Safari".into() });
         assert_eq!(step("wait 90000"), Step::Wait { ms: 5_000 });
         assert_eq!(step("done"), Step::Done { text: String::new() });
+        assert_eq!(step(r#"fail "Нет такого чата.""#), Step::Fail { text: "Нет такого чата.".into() });
         assert_eq!(step(r#"done: "Готово.""#), Step::Done { text: "Готово.".into() });
     }
 
     #[test]
     fn what_is_not_a_step() {
-        for line in ["", "I will click the button", "click the button", "type hello", "type \"unfinished", "press the button", "press cmd+shift", "rm -rf /", "click 99999999999999999999999"] {
+        for line in [
+            "",
+            "I will click the button",
+            "click the button",
+            "type hello",
+            "type \"unfinished",
+            "press the button",
+            "press cmd+shift",
+            "point 1200 300 \"outside\"",
+            "point 300",
+            "look for the button",
+            "rm -rf /",
+            "click 99999999999999999999999",
+        ] {
             assert_eq!(Step::parse(line), None, "{line}");
         }
     }

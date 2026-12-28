@@ -60,7 +60,7 @@ impl Resampler {
                 1 => out.push(dot(piece, filter)),
                 2 => {
                     let (mut left, mut right) = (0.0, 0.0);
-                    for (pair, f) in piece.chunks_exact(2).zip(filter) {
+                    for (pair, f) in piece.as_chunks::<2>().0.iter().zip(filter) {
                         left += pair[0] * f;
                         right += pair[1] * f;
                     }
@@ -78,7 +78,6 @@ impl Resampler {
     }
 
     /// What is still held back at the end.
-    #[cfg(test)]
     pub fn finish(&mut self, out: &mut Vec<f32>) {
         if self.up != self.down {
             self.process(&vec![0.0; self.length / 2 * self.channels], out);
@@ -86,7 +85,7 @@ impl Resampler {
     }
 }
 
-#[cfg(test)]
+/// A whole sound.
 pub fn resample(samples: &[f32], from: usize, to: usize) -> Vec<f32> {
     let mut resampler = Resampler::new(from, to, 1);
     let mut out = Vec::with_capacity(samples.len() * to / from + 64);
@@ -98,9 +97,9 @@ pub fn resample(samples: &[f32], from: usize, to: usize) -> Vec<f32> {
 /// Eight sums side by side, which the processor does at once.
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     let mut sums = [0.0f32; 8];
-    let (a, b) = (a.chunks_exact(8), b.chunks_exact(8));
-    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(x, y)| x * y).sum();
-    for (a, b) in a.zip(b) {
+    let ((a, rest_a), (b, rest_b)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let rest: f32 = rest_a.iter().zip(rest_b).map(|(x, y)| x * y).sum();
+    for (a, b) in a.iter().zip(b) {
         for i in 0..8 {
             sums[i] += a[i] * b[i];
         }

@@ -1,6 +1,10 @@
 //! Windows.
 
-use crate::quiet;
+use crate::{
+    computer::is_first_look,
+    picture::{Picture, cover},
+    quiet,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use raya_core::screen::{Item, Rect, Role, Screen};
 use std::{
@@ -8,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
 };
 use uiautomation::{
     UIAutomation, UIElement,
@@ -16,7 +22,11 @@ use uiautomation::{
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+            GetDC, ReleaseDC, SRCCOPY, SelectObject,
+        },
         Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -24,11 +34,21 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE},
-            WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowTextW, IsWindowVisible, PostMessageW, WM_CLOSE},
+            WindowsAndMessaging::{
+                EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+                IsIconic, IsWindowVisible, MB_ICONWARNING, MB_SETFOREGROUND, MessageBoxW, PostMessageW, SM_CXVIRTUALSCREEN,
+                SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
+            },
         },
     },
-    core::BOOL,
+    core::{BOOL, HSTRING, w},
 };
+
+/// The system's own message, for when Raya's window can't be there. Returns once it's closed.
+pub fn alert(text: &str) {
+    // SAFETY: both texts live until the call is over.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Raya"), MB_ICONWARNING | MB_SETFOREGROUND) };
+}
 
 // Apps
 
@@ -43,7 +63,13 @@ fn apps() -> &'static BTreeMap<String, App> {
     static APPS: OnceLock<BTreeMap<String, App>> = OnceLock::new();
     APPS.get_or_init(|| {
         let mut found = BTreeMap::new();
-        for (name, target) in [("Notepad", "notepad.exe"), ("Calculator", "calc.exe"), ("File Explorer", "explorer.exe"), ("Settings", "ms-settings:"), ("cmd", "cmd.exe")] {
+        for (name, target) in [
+            ("Notepad", "notepad.exe"),
+            ("Calculator", "calc.exe"),
+            ("File Explorer", "explorer.exe"),
+            ("Settings", "ms-settings:"),
+            ("cmd", "cmd.exe"),
+        ] {
             found.insert(name.to_string(), App::Shell(target.into()));
         }
         // Those from the store have no shortcuts; only PowerShell lists them.
@@ -85,6 +111,19 @@ pub fn open(name: &str) -> Result<()> {
     if name == "browser" {
         return crate::open_address("https://www.google.com");
     }
+    // One that is open comes forward. Started again, many would open a second time.
+    if let Some((window, _)) = windows().into_iter().find(|(_, title)| is_of(title, name)) {
+        // SAFETY: a window that is gone by now only gives an error.
+        let is_there = unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window).as_bool()
+        };
+        if is_there {
+            return Ok(());
+        }
+    }
     let mut command = quiet("explorer.exe");
     match apps().get(name).ok_or_else(|| anyhow!("There is no app “{name}”."))? {
         App::Shortcut(path) => command.arg(path),
@@ -111,6 +150,13 @@ fn windows() -> Vec<(HWND, String)> {
     // SAFETY: the function is called only until this call is over.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut list as isize)) };
     list
+}
+
+fn is_own(window: HWND) -> bool {
+    let mut process = 0;
+    // SAFETY: the number lives until the call is over.
+    unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
+    process == std::process::id()
 }
 
 fn title(window: HWND) -> String {
@@ -161,15 +207,18 @@ pub fn volume() -> Result<(u8, bool)> {
 }
 pub fn set_volume(level: u8) -> Result<()> {
     // SAFETY: a plain call; the second value may be nothing.
-    Ok(unsafe { speaker()?.SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null())? })
+    unsafe { speaker()?.SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null())? };
+    Ok(())
 }
 pub fn set_muted(is_muted: bool) -> Result<()> {
     // SAFETY: as above.
-    Ok(unsafe { speaker()?.SetMute(is_muted, std::ptr::null())? })
+    unsafe { speaker()?.SetMute(is_muted, std::ptr::null())? };
+    Ok(())
 }
 pub fn lock() -> Result<()> {
     // SAFETY: takes nothing.
-    Ok(unsafe { LockWorkStation()? })
+    unsafe { LockWorkStation()? };
+    Ok(())
 }
 
 // Windows, through the interface made for screen readers
@@ -179,6 +228,10 @@ pub(crate) fn is_escape_down() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 }
 }
 
+pub fn has_mouse_and_keys() -> bool {
+    true
+}
+
 pub fn can_drive() -> bool {
     true
 }
@@ -186,17 +239,107 @@ pub fn can_drive() -> bool {
 /// There is nothing to ask for: every program may, except in windows of those run as administrator.
 pub fn ask_to_drive() {}
 
+/// The app's name is at the end of most titles.
+fn app_of(title: &str) -> String {
+    [" - ", " – ", " — "].iter().find_map(|dash| title.rsplit_once(dash)).map_or(title, |(_, app)| app).to_string()
+}
+
+pub fn front_app() -> Option<String> {
+    windows().into_iter().find(|(w, _)| !is_own(*w)).map(|(_, title)| app_of(&title))
+}
+
+// The screen as a picture
+
+pub fn can_see() -> bool {
+    true
+}
+
+/// Nothing to ask for: every program may.
+pub fn ask_to_see() {}
+
+fn area(window: HWND) -> Rect {
+    let mut r = RECT::default();
+    // SAFETY: the place for the answer lives until the call is over. A window that is gone by now leaves it at zero.
+    let _ = unsafe { GetWindowRect(window, &mut r) };
+    Rect { x: r.left.into(), y: r.top.into(), w: (r.right - r.left).into(), h: (r.bottom - r.top).into() }
+}
+
+/// The part of the screen with the front window, menus over it included.
+pub fn picture() -> Result<Picture> {
+    let all = windows();
+    let front = all.iter().map(|(w, _)| *w).find(|w| !is_own(*w)).context("No window is open.")?;
+    let whole = area(front);
+    // SAFETY: takes numbers only.
+    let screen =
+        unsafe { [SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN].map(|m| f64::from(GetSystemMetrics(m))) };
+    // A window can stand partly outside.
+    let (left, top) = (whole.x.max(screen[0]), whole.y.max(screen[1]));
+    let (right, bottom) = ((whole.x + whole.w).min(screen[0] + screen[2]), (whole.y + whole.h).min(screen[1] + screen[3]));
+    let area_seen = Rect { x: left, y: top, w: (right - left).max(0.0), h: (bottom - top).max(0.0) };
+    let (w, h) = (area_seen.w as usize, area_seen.h as usize);
+    if w == 0 || h == 0 {
+        bail!("The window can't be seen.");
+    }
+    let mut pixels = copy(left as i32, top as i32, w, h)?;
+    for (own, _) in all.iter().filter(|(w, _)| is_own(*w)) {
+        cover(&mut pixels, w * 4, area_seen, area(*own));
+    }
+    Picture::new(&pixels, w, h, w * 4, area_seen)
+}
+
+/// So much of the screen, from the top down, four bytes a point.
+fn copy(x: i32, y: i32, w: usize, h: usize) -> Result<Vec<u8>> {
+    let header = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        // Below zero: the first row is the top one.
+        biHeight: -(h as i32),
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+    // SAFETY: what is made here is released here. The bitmap has room for w × h points of four bytes and is read before it goes.
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        let result = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0).and_then(|bitmap| {
+            let old = SelectObject(memory, bitmap.into());
+            let result = BitBlt(memory, 0, 0, w as i32, h as i32, Some(screen), x, y, SRCCOPY);
+            let pixels = result.map(|()| std::slice::from_raw_parts(bits.cast::<u8>(), w * h * 4).to_vec());
+            SelectObject(memory, old);
+            let _ = DeleteObject(bitmap.into());
+            pixels
+        });
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        Ok(result?)
+    }
+}
+
 const ASKED: &[UIProperty] = &[
-    UIProperty::Name, UIProperty::ControlType, UIProperty::BoundingRectangle, UIProperty::IsOffscreen, UIProperty::IsPassword,
-    UIProperty::HasKeyboardFocus, UIProperty::ValueValue, UIProperty::ToggleToggleState, UIProperty::HelpText,
+    UIProperty::Name,
+    UIProperty::ControlType,
+    UIProperty::BoundingRectangle,
+    UIProperty::IsOffscreen,
+    UIProperty::IsPassword,
+    UIProperty::HasKeyboardFocus,
+    UIProperty::ValueValue,
+    UIProperty::ToggleToggleState,
+    UIProperty::HelpText,
 ];
 
 /// The front window. All of it comes in one answer: asking for each part would take seconds.
 pub fn front() -> Result<Screen> {
     // SAFETY: takes nothing.
-    let window = unsafe { GetForegroundWindow() };
-    if window.is_invalid() {
-        bail!("No window is open.");
+    let mut window = unsafe { GetForegroundWindow() };
+    if window.is_invalid() || is_own(window) {
+        // The one under Raya's, brought to the front so that typing goes there too.
+        window = windows().into_iter().map(|(w, _)| w).find(|w| !is_own(*w)).context("No window is open.")?;
+        // SAFETY: a window that is gone by now only gives an error.
+        let _ = unsafe { SetForegroundWindow(window) };
     }
     let automation = UIAutomation::new()?;
     let request = automation.create_cache_request()?;
@@ -205,14 +348,35 @@ pub fn front() -> Result<Screen> {
     }
     request.set_tree_scope(TreeScope::Subtree)?;
     request.set_tree_filter(automation.create_property_condition(UIProperty::IsOffscreen, false.into(), None)?)?;
-    let root = automation.element_from_handle_build_cache(Handle::from(window.0 as isize), &request)?;
-    let title = title(window);
-    let app = [" - ", " – ", " — "].iter().find_map(|dash| title.rsplit_once(dash)).map_or(title.as_str(), |(_, app)| app).to_string();
-    let mut reader = Reader { window: rect(&root), left: 4_000, items: vec![] };
-    for child in root.get_cached_children().unwrap_or_default() {
-        reader.walk(&child, 0);
+    let look = || -> Result<Reader> {
+        let root = automation.element_from_handle_build_cache(Handle::from(window.0 as isize), &request)?;
+        let mut reader = Reader { window: rect(&root), left: 4_000, items: vec![], has_page: false };
+        for child in root.get_cached_children().unwrap_or_default() {
+            reader.walk(&child, 0);
+        }
+        Ok(reader)
+    };
+    let mut reader = look()?;
+    // Browsers, and apps made of them, build this only when somebody looks for the first time. Then it takes a moment.
+    if !reader.has_page && is_made_of_pages(window) && is_first_look(&format!("{window:?}")) {
+        let end = Instant::now() + Duration::from_secs(3);
+        while !reader.has_page && Instant::now() < end {
+            thread::sleep(Duration::from_millis(150));
+            reader = look()?;
+        }
     }
+    let title = title(window);
+    let app = app_of(&title);
     Ok(Screen { app, title, items: reader.items })
+}
+
+/// Whether Chromium or Firefox draws this window.
+fn is_made_of_pages(window: HWND) -> bool {
+    let mut class = [0; 64];
+    // SAFETY: the place for the answer lives until the call is over. A window that is gone by now leaves it empty.
+    let length = unsafe { GetClassNameW(window, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    class.starts_with("Chrome_WidgetWin") || class.starts_with("Mozilla")
 }
 
 fn rect(element: &UIElement) -> Rect {
@@ -225,6 +389,8 @@ struct Reader {
     window: Rect,
     left: usize,
     items: Vec<Item>,
+    /// A web page with something in it.
+    has_page: bool,
 }
 
 impl Reader {
@@ -251,7 +417,9 @@ impl Reader {
             _ => None,
         };
         let start = self.items.len();
-        for child in element.get_cached_children().unwrap_or_default() {
+        let children = element.get_cached_children().unwrap_or_default();
+        self.has_page |= !children.is_empty() && element.get_cached_control_type().is_ok_and(|c| c == ControlType::Document);
+        for child in children {
             self.walk(&child, depth + 1);
         }
         let Some(kind) = kind.filter(|_| is_seen) else { return };
@@ -270,7 +438,8 @@ impl Reader {
                 _ if is_secret => String::new(),
                 Role::Field | Role::Other => text(UIProperty::ValueValue),
                 Role::Checkbox => {
-                    let state: Option<i32> = element.get_cached_property_value(UIProperty::ToggleToggleState).ok().and_then(|v| v.try_into().ok());
+                    let state: Option<i32> =
+                        element.get_cached_property_value(UIProperty::ToggleToggleState).ok().and_then(|v| v.try_into().ok());
                     if state == Some(1) { "on".into() } else { "off".into() }
                 }
                 _ => String::new(),
@@ -293,6 +462,11 @@ impl Reader {
             self.items.push(item);
         }
     }
+}
+
+/// The key of a letter or digit, whatever the layout: Windows names them by what they are on an English one.
+pub(crate) fn key_of(letter: char) -> Option<u32> {
+    letter.is_ascii_alphanumeric().then(|| letter.to_ascii_uppercase().into())
 }
 
 #[cfg(test)]

@@ -2,14 +2,72 @@
 
 /// How people address Raya, or ask nicely. None of it changes what is asked for.
 const OPENINGS: &[&str] = &[
-    "эй", "окей", "ок", "рая", "райя", "слушай", "пожалуйста", "плиз", "будь добра", "можешь", "ты можешь", "давай", "ну", "а",
-    "hey", "ok", "okay", "raya", "please", "can you", "could you", "would you",
+    "эй",
+    "окей",
+    "ок",
+    "рая",
+    "райя",
+    "слушай",
+    "пожалуйста",
+    "плиз",
+    "будь добра",
+    "можешь",
+    "ты можешь",
+    "давай",
+    "ну",
+    "а",
+    "hey",
+    "ok",
+    "okay",
+    "raya",
+    "please",
+    "can you",
+    "could you",
+    "would you",
+    "будь ласка",
+    "гей",
+    "bitte",
+    "por favor",
+    "per favore",
+    "s'il te plaît",
+    "s'il vous plaît",
+    "lütfen",
+    "zəhmət olmasa",
 ];
-const CLOSINGS: &[&str] = &["пожалуйста", "плиз", "рая", "please", "raya", "for me", "сейчас", "now", "спасибо", "thanks"];
+const CLOSINGS: &[&str] = &[
+    "пожалуйста",
+    "плиз",
+    "рая",
+    "please",
+    "raya",
+    "for me",
+    "сейчас",
+    "now",
+    "спасибо",
+    "thanks",
+    "будь ласка",
+    "дякую",
+    "bitte",
+    "danke",
+    "por favor",
+    "gracias",
+    "obrigado",
+    "obrigada",
+    "per favore",
+    "grazie",
+    "s'il te plaît",
+    "s'il vous plaît",
+    "merci",
+    "lütfen",
+    "teşekkürler",
+    "zəhmət olmasa",
+    "təşəkkürlər",
+];
 
 /// Lower case, one space between words, no punctuation around them, `ё` as `е`.
 pub fn plain(text: &str) -> String {
-    let lower = text.to_lowercase().replace('ё', "е");
+    // A capital İ leaves a dot of its own behind.
+    let lower = text.to_lowercase().replace('ё', "е").replace('’', "'").replace('\u{307}', "");
     let words = lower.split_whitespace().map(|w| {
         // The percent sign and what is inside a word, as in 19:30 or node.js, mean something.
         w.trim_matches(|c: char| !(c.is_alphanumeric() || "%+#".contains(c)))
@@ -50,7 +108,7 @@ pub fn number(words: &[&str]) -> Option<(u32, usize)> {
     for word in words {
         let Some(n) = value(word) else { break };
         // Twenty five, but not five twenty.
-        let fits = if last == u32::MAX { true } else { (last >= 100 && n < 100) || (last >= 20 && last < 100 && n < 10 && n > 0) };
+        let fits = if last == u32::MAX { true } else { (last >= 100 && n < 100) || ((20..100).contains(&last) && n < 10 && n > 0) };
         if !fits {
             break;
         }

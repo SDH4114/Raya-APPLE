@@ -1,0 +1,738 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Raya</title>
+<style>
+/* Blue means Raya, or the one thing to press. Everything else is quiet. */
+:root {
+  color-scheme: light dark;
+  --blue: #1f63ff; --press: #1f63ff; --surface: #fff; --group: #f4f5f7; --hover: rgba(15, 20, 30, .055); --line: rgba(15, 20, 30, .1);
+  --text: #15171c; --soft: #666b76; --bad: #c4321f; --off: #cfd2d8;
+  --quick: 140ms cubic-bezier(.2, .8, .3, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --blue: #5c93ff; --press: #2f6dff; --surface: #1c1d21; --group: #27292e; --hover: rgba(255, 255, 255, .075); --line: rgba(255, 255, 255, .11);
+    --text: #f1f2f4; --soft: #9ca1ac; --bad: #ff8a78; --off: #4a4d55;
+  }
+}
+@media (prefers-contrast: more) { :root { --line: currentColor; --soft: var(--text); } }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { background: transparent; overflow: hidden; }
+body { font: 14px/1.45 system-ui, "Segoe UI", sans-serif; color: var(--text); cursor: default; user-select: none; -webkit-user-select: none; }
+button, input, select { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; transition: transform var(--quick), background-color var(--quick); }
+button:active { transform: scale(.96); }
+button:disabled { opacity: .45; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+
+#panel { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; max-height: 760px; display: flex; flex-direction: column; overflow: hidden; }
+#panel.comes { animation: come 180ms cubic-bezier(.2, .8, .3, 1); }
+@keyframes come { from { opacity: 0; transform: scale(.985); } }
+#top { display: flex; align-items: center; gap: 12px; height: 62px; flex: none; padding: 0 12px 0 18px; }
+
+/* Raya: a disc with a dot that looks at the mouse, and goes round while she's busy. --x and --y: from the middle to the edge is 1. */
+#mark { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--press); position: relative; }
+#mark i { position: absolute; inset: 0; --far: 5.6px; }
+#mark i::after { content: ""; position: absolute; left: 9px; top: 9px; width: 8px; height: 8px; border-radius: 50%; background: #fff; transform: translate(calc(var(--x, -.7) * var(--far)), calc(var(--y, -.7) * var(--far))); transition: transform 160ms cubic-bezier(.2, .9, .3, 1); }
+.listening #mark i::after, .awake #mark i::after { transform: translate(calc(var(--x, 0) * 2px), calc(var(--y, 0) * 2px)) scale(calc(.8 + var(--level, 0) * 1.3)); transition-duration: 90ms; }
+.working #mark i { animation: turn 1.1s linear infinite; }
+.working:not(.asking) #mark i::after { transform: translate(-4px, -4px); }
+.asking #mark i { animation: none; }
+@keyframes turn { to { transform: rotate(360deg); } }
+
+#said { flex: 1; min-width: 0; height: 100%; border: 0; background: none; font-size: 20px; letter-spacing: -.012em; outline: none; user-select: text; -webkit-user-select: text; }
+#said::placeholder { color: var(--soft); opacity: .8; }
+#state { flex: 1; min-width: 0; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#wave { flex: 1; min-width: 0; height: 34px; }
+.icon { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; color: var(--soft); }
+.head { display: flex; justify-content: space-between; align-items: flex-start; }
+/* The way out stays in sight. */
+#settings .head { position: sticky; top: -16px; margin: -16px -18px 0; padding: 16px 18px 0; background: var(--surface); z-index: 1; }
+.icon:hover { background: var(--hover); color: var(--text); }
+.icon.full { background: var(--press); color: #fff; }
+.small { width: 28px; height: 28px; }
+.small svg { width: 16px; height: 16px; }
+
+#panel:not(.corner) #state, .corner #said, .corner #gear, .listening #said, .listening #state, .awake.corner #state.over { display: none; }
+#panel:not(.listening):not(.awake) #wave, .awake:not(.corner):not(.listening) #wave { display: none; }
+.awake.corner:not(.listening) #wave { flex: 0 0 62px; }
+
+#below { overflow-y: auto; min-height: 0; }
+#talk { padding: 2px 20px 20px 56px; display: grid; gap: 12px; }
+#talk:not(:has(> :not([hidden]))) { display: none; }
+.corner #top { height: 54px; padding: 0 9px 0 15px; }
+.corner #talk { padding: 0 15px 15px; gap: 10px; }
+#asked { color: var(--soft); overflow-wrap: anywhere; }
+.corner #asked { display: none; }
+#answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+.corner #answer { font-size: 15px; }
+#answer.bad { color: var(--bad); }
+#steps { padding: 0; list-style: none; color: var(--soft); display: grid; gap: 4px; }
+#steps li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#steps span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#steps svg { width: 15px; height: 15px; }
+/* The one she's at isn't done yet. */
+.working #steps li:last-child { color: var(--text); }
+.working #steps li:last-child svg { display: none; }
+.working #steps li:last-child::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px; border-radius: 50%; background: var(--blue); }
+#count { justify-self: start; color: var(--soft); display: flex; align-items: center; gap: 4px; }
+#count:hover { color: var(--text); }
+#count svg { width: 13px; height: 13px; transition: transform var(--quick); }
+#count.open svg { transform: rotate(90deg); }
+
+#question { border-radius: 13px; background: var(--group); padding: 13px 14px 14px; }
+#question p { font-size: 15px; font-weight: 550; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; margin: 2px 0 12px; user-select: text; -webkit-user-select: text; }
+.buttons { display: flex; gap: 8px; align-items: center; }
+.button { height: 32px; padding: 0 15px; border-radius: 9px; background: var(--hover); font-weight: 550; white-space: nowrap; flex: none; }
+.button:hover { background: var(--line); }
+.button.main { background: var(--press); color: #fff; }
+.button.main:hover { filter: brightness(1.08); }
+#question .button { min-width: 84px; }
+
+#ideas { padding: 0 8px 8px; }
+#ideas button { width: 100%; height: 38px; padding: 0 14px; border-radius: 10px; display: flex; align-items: center; gap: 16px; text-align: left; }
+#ideas button svg { color: var(--soft); width: 18px; height: 18px; }
+#ideas button:active { transform: none; }
+#ideas button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ideas button:hover, #ideas button:focus { background: var(--hover); outline: none; }
+#foot { border-top: 1px solid var(--line); height: 38px; padding: 0 18px; display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: 12.5px; }
+kbd { font: inherit; font-size: 11.5px; min-width: 20px; padding: 1px 6px; border-radius: 5px; text-align: center; background: var(--group); border: 1px solid var(--line); color: var(--text); }
+.gap { flex: 1; }
+.soft { color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+
+/* Settings: where to go on the left, one subject at a time on the right. */
+#settings { display: flex; height: 560px; }
+#settings nav { width: 176px; flex: none; padding: 10px; background: var(--group); border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+#settings nav button { height: 34px; padding: 0 10px; border-radius: 9px; display: flex; align-items: center; gap: 10px; text-align: left; }
+#settings nav button svg { width: 18px; height: 18px; color: var(--soft); }
+#settings nav button:hover { background: var(--hover); }
+#settings nav button.on { background: var(--surface); font-weight: 600; box-shadow: 0 0 0 1px var(--line); }
+#settings nav button.on svg { color: var(--blue); }
+#settings nav .back { color: var(--soft); margin-bottom: 8px; }
+#settings main { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 18px 20px; }
+h1 { font-size: 19px; font-weight: 650; letter-spacing: -.015em; line-height: 1.25; margin: 2px 0 12px; }
+h2 { font-size: 12.5px; font-weight: 600; color: var(--soft); margin: 18px 2px 7px; }
+.group { border: 1px solid var(--line); border-radius: 12px; }
+.line { padding: 11px 13px; display: flex; align-items: center; gap: 12px; min-height: 50px; }
+.line + .line, .more, .voices { border-top: 1px solid var(--line); }
+.line > .about { flex: 1; min-width: 0; }
+.about .name { font-weight: 550; overflow-wrap: anywhere; }
+.about .name em { font-style: normal; font-weight: 400; color: var(--soft); }
+label.line:hover, .line.pick:hover { background: var(--hover); }
+.group > :first-child { border-radius: 11px 11px 0 0; } .group > :last-child { border-radius: 0 0 11px 11px; } .group > :only-child { border-radius: 11px; }
+.ready { display: flex; align-items: center; gap: 5px; color: var(--soft); font-size: 12.5px; }
+.ready svg { width: 15px; height: 15px; color: var(--blue); stroke-width: 2; }
+.stack { display: grid; gap: 6px; justify-items: end; }
+.more, .voices { padding: 12px 13px 13px; display: grid; gap: 9px; }
+:is(.more, .voices) .buttons { flex-wrap: wrap; }
+#settings .line { scroll-margin-top: 52px; }
+.found { display: flex; align-items: center; gap: 12px; min-height: 34px; }
+.found .about { flex: 1; min-width: 0; }
+.wrong { color: var(--bad); }
+.button.with { display: flex; align-items: center; gap: 7px; }
+.button.with svg { width: 17px; height: 17px; }
+.bar { height: 4px; border-radius: 4px; background: var(--line); margin-top: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 4px; background: var(--blue); transition: width 240ms linear; }
+input[type=checkbox] { appearance: none; -webkit-appearance: none; flex: none; width: 38px; height: 22px; border-radius: 11px; background: var(--off); position: relative; transition: background-color var(--quick); }
+input[type=checkbox]::after { content: ""; position: absolute; left: 2px; top: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform var(--quick); }
+input[type=checkbox]:checked { background: var(--press); }
+input[type=checkbox]:checked::after { transform: translateX(16px); }
+input[type=radio] { appearance: none; -webkit-appearance: none; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--off); }
+input[type=radio]:checked { border: 5.5px solid var(--press); }
+input.text, select { flex: 1; min-width: 120px; height: 34px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); padding: 0 10px; user-select: text; -webkit-user-select: text; }
+a { color: var(--blue); cursor: pointer; }
+a:hover { text-decoration: underline; }
+.empty { color: var(--soft); padding: 14px 13px; }
+
+#welcome { padding: 26px 28px 24px; }
+#welcome h1 { font-size: 26px; letter-spacing: -.022em; margin: 14px 0 6px; }
+#welcome > p { font-size: 15px; color: var(--soft); max-width: 50ch; }
+#welcome .group { margin: 18px 0 20px; }
+#welcome #mark { width: 44px; height: 44px; }
+#welcome #mark i { --far: 9.8px; }
+#welcome #mark i::after { left: 15px; top: 15px; width: 14px; height: 14px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { transition: none !important; }
+  #panel.comes { animation: none; }
+  .working #mark i { animation-duration: 2.6s; }
+}
+</style>
+</head>
+<body>
+<div id="panel">
+  <div id="top">
+    <div id="mark" aria-hidden="true"><i></i></div>
+    <input id="said" autocomplete="off" spellcheck="false">
+    <div id="state" role="status"></div>
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <button id="act" class="icon"></button>
+    <button id="gear" class="icon"></button>
+    <button id="close" class="icon"></button>
+  </div>
+  <div id="below">
+    <div id="talk">
+      <div id="asked" hidden></div>
+      <button id="count" hidden></button>
+      <ul id="steps" hidden></ul>
+      <div id="question" hidden><div class="soft"></div><p></p><div class="buttons"><button class="button main" id="yes"></button><button class="button" id="no"></button></div></div>
+      <div id="answer" hidden></div>
+    </div>
+    <div id="ideas" hidden></div>
+    <div id="settings" hidden></div>
+    <div id="welcome" hidden></div>
+  </div>
+  <div id="foot" hidden></div>
+</div>
+<script>
+"use strict";
+const WORDS = window.WORDS || { language: "en", texts: {}, errors: {} };
+document.documentElement.lang = WORDS.language;
+/** In the user's language. What comes after goes in where `{}` stands. */
+const t = (ru, en, ...what) => (WORDS.language === "ru" ? ru : WORDS.texts[en] ?? en).replaceAll("{}", () => what.shift() ?? "");
+const $ = id => document.getElementById(id);
+const send = (what, more) => window.ipc.postMessage(JSON.stringify({ do: what, ...more }));
+/** Text only ever goes in as text: some of it comes from pages and windows. */
+const make = (tag, props = {}, ...inside) => {
+  const it = Object.assign(document.createElement(tag), props);
+  it.append(...inside.filter(i => i != null && i !== false));
+  return it;
+};
+const translated = text => Object.entries(WORDS.errors).reduce((s, [en, own]) => s.replaceAll(en, () => own), text);
+
+const ICONS = {
+  mic: "M10 2.5a2.8 2.8 0 0 1 2.8 2.8v3.9a2.8 2.8 0 0 1-5.6 0V5.3A2.8 2.8 0 0 1 10 2.5zM4.6 9.4a5.4 5.4 0 0 0 10.8 0M10 14.8v2.7",
+  send: "M10 16V4.6M5 9.4l5-5 5 5", stop: "M7.2 6h5.6A1.2 1.2 0 0 1 14 7.2v5.6a1.2 1.2 0 0 1-1.2 1.2H7.2A1.2 1.2 0 0 1 6 12.8V7.2A1.2 1.2 0 0 1 7.2 6z",
+  close: "M5.8 5.8l8.4 8.4M14.2 5.8l-8.4 8.4", check: "M4.6 10.6l3.5 3.5 7.3-8", back: "M12 4.8 6.8 10l5.2 5.2", next: "M8 4.8l5.2 5.2L8 15.2",
+  sliders: "M3 6.2h7.4M14.6 6.2H17M3 13.8h2.4M9.6 13.8H17M12.5 4.1a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2zM7.5 11.7a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2z",
+  chip: "M7.2 5.2h5.6a2 2 0 0 1 2 2v5.6a2 2 0 0 1-2 2H7.2a2 2 0 0 1-2-2V7.2a2 2 0 0 1 2-2zM8 2.6v2.6M12 2.6v2.6M8 14.8v2.6M12 14.8v2.6M2.6 8h2.6M2.6 12h2.6M14.8 8h2.6M14.8 12h2.6",
+  screen: "M4.4 3.6h11.2a1.9 1.9 0 0 1 1.9 1.9v6.2a1.9 1.9 0 0 1-1.9 1.9H4.4a1.9 1.9 0 0 1-1.9-1.9V5.5a1.9 1.9 0 0 1 1.9-1.9zM7 16.8h6M10 13.6v3.2",
+  clock: "M10 3a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM10 6.2V10l2.6 1.7", repeat: "M4 9.4a4.2 4.2 0 0 1 4.2-4.2h7M12.8 2.6l2.6 2.6-2.6 2.6M16 10.6a4.2 4.2 0 0 1-4.2 4.2h-7M7.2 17.4l-2.6-2.6 2.6-2.6",
+  apps: "M4.2 3.4h3.2v3.8H3.4V4.2a.8.8 0 0 1 .8-.8zM12.6 3.4h3.2a.8.8 0 0 1 .8.8v3h-4zM3.4 12.6h4v4H4.2a.8.8 0 0 1-.8-.8zM12.6 12.6h4v3.2a.8.8 0 0 1-.8.8h-3.2z",
+  off: "M10 3.2v6.4M6.2 5.4a6 6 0 1 0 7.6 0", folder: "M3 6.4a1.6 1.6 0 0 1 1.6-1.6h3l1.8 2h6a1.6 1.6 0 0 1 1.6 1.6v5.2a1.6 1.6 0 0 1-1.6 1.6H4.6A1.6 1.6 0 0 1 3 13.6z",
+  sound: "M3.4 8v4h2.8l3.7 3V5L6.2 8zM13 7.4a3.7 3.7 0 0 1 0 5.2", undo: "M7.6 4.6 4 8.2l3.6 3.6M4.2 8.2H12a4 4 0 0 1 0 8H8.4",
+};
+/** A picture made of one line. */
+function icon(name) {
+  const [svg, path] = ["svg", "path"].map(tag => document.createElementNS("http://www.w3.org/2000/svg", tag));
+  svg.setAttribute("viewBox", "0 0 20 20"); svg.setAttribute("aria-hidden", "true"); path.setAttribute("d", ICONS[name]);
+  if (name === "stop") path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return svg;
+}
+function dress(button, name, title) { button.replaceChildren(icon(name)); button.title = button.ariaLabel = title; }
+
+let state = null, view = "talk", busy = false, asking = false, listening = false, awake = false, fresh = true, models = null, shares = {}, place = "center", shortcutWorks = true, capturing = false;
+/** What Hugging Face has, and what went wrong with a model of one's own. */
+let found = null, wrong = null, isSearching = false;
+let tab = "model", opened = null, formService = null, isReminder = false;
+const past = []; let pastAt = 0;
+
+const invites = () => t("Что сделать?", "What shall I do?");
+$("said").placeholder = invites(); $("said").ariaLabel = invites();
+dress($("gear"), "sliders", t("Настройки", "Settings"));
+dress($("close"), "close", t("Закрыть", "Close"));
+$("yes").textContent = t("Да", "Yes"); $("no").textContent = t("Нет", "No");
+
+/** One button for what comes next: speak, send what's written, or stop. */
+function next() {
+  const what = busy ? "stop" : listening || $("said").value.trim() && place === "center" ? "send" : "mic";
+  if ($("act").dataset.what !== what) {
+    $("act").dataset.what = what;
+    dress($("act"), what, { stop: t("Остановить", "Stop"), send: t("Готово", "Done"), mic: t("Говорить", "Speak") }[what]);
+  }
+  $("act").classList.toggle("full", what === "send");
+  // Small and at work, there's only one thing to press.
+  show("close", place !== "corner" || !busy && !listening);
+}
+$("act").onclick = () => busy ? send("stop") : !listening && $("said").value.trim() && place === "center" ? say($("said").value) : send("listen");
+$("close").onclick = () => send("hide");
+$("yes").onclick = () => send("answer", { value: true });
+$("no").onclick = () => send("answer", { value: false });
+$("gear").onclick = () => { view = "settings"; models = null; send("settings"); };
+$("count").onclick = () => { show("steps", $("steps").hidden); $("count").classList.toggle("open", !$("steps").hidden); };
+
+function show(id, on) { $(id).hidden = !on; }
+/** What she's doing: in the corner in words of its own, in the middle where one would write. */
+function status(text) { $("state").textContent = text; $("said").placeholder = busy || $("panel").classList.contains("working") ? text : invites(); }
+
+function begin() {
+  for (const id of ["answer", "steps", "asked", "count"]) { $(id).replaceChildren(); show(id, false); }
+  $("answer").className = ""; $("count").classList.remove("open");
+  show("ideas", false); show("foot", false);
+  fresh = true;
+}
+function say(text) {
+  text = text.trim();
+  if (!text || busy) return;
+  past.push(text); pastAt = past.length;
+  $("said").value = "";
+  talk(); begin(); showAsked(text);
+  send("say", { value: text });
+}
+function showAsked(text) { $("asked").textContent = text; show("asked", !!text); }
+function talk() { view = "talk"; show("settings", false); show("welcome", false); show("top", true); show("talk", true); }
+
+/** What one could say, before one has said anything. What she does without a model comes first. */
+function ideas() {
+  const known = (state?.learned || []).map(c => c.phrase).filter(p => !p.includes("{")).slice(0, 2).map(p => ["repeat", p]);
+  const usual = [["apps", t("Открой калькулятор", "Open the calculator")], ["clock", t("Напомни через 20 минут…", "Remind me in 20 minutes…")], ["sound", t("Сделай потише", "Turn it down")], ["undo", t("Верни как было", "Undo that")]];
+  $("ideas").replaceChildren(...[...known, ...usual].slice(0, 4).map(([picture, text]) => make("button", { onclick() {
+    // What to remind of goes where the dots are: in Turkish that's in the middle.
+    const [before, after] = text.split("…");
+    if (after === undefined) return say(text);
+    const start = before.trimEnd() + " ";
+    $("said").value = start + after; $("said").focus(); $("said").setSelectionRange(start.length, start.length); next();
+  } }, icon(picture), make("span", { textContent: text }))));
+  const caps = state && shortcutWorks ? keys(state.settings.shortcut).map(k => make("kbd", { textContent: k })) : [];
+  $("foot").replaceChildren(...caps, make("span", { textContent: caps.length ? t("зажми и говори", "hold and speak") : "" }), make("span", { className: "gap" }),
+    make("span", { textContent: state?.settings.voice.wakes ? t("или скажи «Эй, Рая»", "or say “Hey Raya”") : "" }));
+  const isIdle = view === "talk" && place === "center" && !busy && !asking && !listening && $("answer").hidden && !$("said").value;
+  show("ideas", isIdle); show("foot", isIdle && !!state);
+}
+
+$("said").onkeydown = e => {
+  const rows = [...$("ideas").children];
+  if (e.key === "Enter") say($("said").value);
+  if (e.key === "ArrowUp" && pastAt > 0) { $("said").value = past[--pastAt]; e.preventDefault(); $("said").oninput(); }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (pastAt < past.length) { $("said").value = past[++pastAt] || ""; $("said").oninput(); } else if (!$("ideas").hidden) rows[0]?.focus();
+  }
+};
+$("ideas").onkeydown = e => {
+  const rows = [...$("ideas").children], at = rows.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") rows[Math.min(at + 1, rows.length - 1)].focus();
+  else if (e.key === "ArrowUp") (rows[at - 1] || $("said")).focus();
+  else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && e.key !== " ") $("said").focus();
+  else return;
+  if (e.key.startsWith("Arrow")) e.preventDefault();
+};
+$("said").oninput = () => { ideas(); next(); };
+document.onkeydown = e => {
+  if (capturing) return;
+  if (e.key === "Escape") busy ? send("stop") : view !== "talk" ? leaveSettings() : send("hide");
+};
+// The window goes where it's dragged: by any place that isn't there for something else.
+let held = null, isDragged = false;
+function isFree(e) {
+  if (e.target.id === "said") return !e.target.value;
+  const scrolls = e.target.closest("main, #below");
+  // The bar for scrolling lies over the page and says nothing about itself.
+  if (scrolls && scrolls.scrollHeight > scrolls.clientHeight && e.clientX > scrolls.getBoundingClientRect().right - 14) return false;
+  return !e.target.closest("button, a, input, select, #answer, #question p");
+}
+function letGo() { if (held?.moves) { send("drop"); isDragged = true; setTimeout(() => isDragged = false); } held = null; }
+addEventListener("pointerdown", e => { held = e.button === 0 && isFree(e) ? { x: e.screenX, y: e.screenY, at: { x: e.clientX, y: e.clientY } } : null; });
+addEventListener("pointermove", e => {
+  if (!held) return;
+  if (!(e.buttons & 1)) return letGo();
+  held.moves ||= Math.hypot(e.screenX - held.x, e.screenY - held.y) > 4;
+  if (held.moves) send("drag", held.at);
+});
+addEventListener("pointerup", letGo);
+// Whatever was under the mouse isn't meant. The click comes right after.
+addEventListener("click", e => { if (isDragged) { e.preventDefault(); e.stopPropagation(); } }, true);
+document.oncontextmenu = e => { if (!e.target.matches("input, #answer, #question p")) e.preventDefault(); };
+
+// Her eye follows the mouse, wherever on the screen it is.
+
+let mouse = null;
+function look() {
+  if (!mouse) return;
+  const [x, y] = mouse;
+  for (const mark of document.querySelectorAll("#mark")) {
+    const { left, top, width, height } = mark.getBoundingClientRect();
+    if (!width) continue;
+    const dx = x - left - width / 2, dy = y - top - height / 2, away = Math.max(Math.hypot(dx, dy), width * 1.5);
+    mark.style.setProperty("--x", (dx / away).toFixed(2)); mark.style.setProperty("--y", (dy / away).toFixed(2));
+  }
+}
+
+// The voice as it comes in: the newest on the right.
+
+const heard = [];
+function wave(level) {
+  heard.push(level);
+  const canvas = $("wave"), { clientWidth: w, clientHeight: h } = canvas, scale = devicePixelRatio || 1;
+  if (!w) return;
+  if (canvas.width !== Math.round(w * scale)) { canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale); }
+  const pen = canvas.getContext("2d"), step = 6, many = Math.floor(w / step);
+  if (heard.length > 200) heard.splice(0, heard.length - 200);
+  pen.setTransform(scale, 0, 0, scale, 0, 0);
+  pen.clearRect(0, 0, w, h);
+  pen.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--blue"); pen.lineWidth = 3; pen.lineCap = "round";
+  for (let n = 0; n < many; n++) {
+    const height = Math.max(.5, Math.min(1, (heard[heard.length - 1 - n] || 0) * 1.25) * (h - 6));
+    pen.globalAlpha = Math.max(.25, 1 - n / many);
+    pen.beginPath(); pen.moveTo(w - 3 - n * step, (h - height) / 2); pen.lineTo(w - 3 - n * step, (h + height) / 2); pen.stroke();
+  }
+}
+
+function raya(news) {
+  const has = key => key in news;
+  if (has("mouse")) { ({ mouse } = news); return look(); }
+  const panel = $("panel");
+  if (has("place")) {
+    const before = place;
+    if (news.place !== "corner") isReminder = false;
+    place = news.place;
+    panel.classList.toggle("corner", place === "corner");
+    if (place !== "hidden" && place !== before) { panel.classList.remove("comes"); void panel.offsetWidth; panel.classList.add("comes"); }
+    if (place === "center") {
+      // Settings and the welcome are asked for by themselves, right after this.
+      if (view !== "talk") talk();
+      if (!busy && !asking) { begin(); send("settings"); ideas(); }
+      $("said").focus(); $("said").select();
+    } else if (place === "corner" && view !== "talk") talk();
+  }
+  if (has("show")) { view = news.show; tab = news.tab ?? tab; models = null; send("settings"); }
+  if (has("state")) { state = news.state; if (view !== "talk") settings(); else if (!$("ideas").hidden || !$("foot").hidden) ideas(); }
+  if (has("shortcut")) { shortcutWorks = news.shortcut; if (view !== "talk" && state) settings(); }
+  if (has("listening")) {
+    listening = news.listening;
+    panel.classList.toggle("listening", listening);
+    if (listening) { talk(); begin(); $("said").value = ""; heard.length = 0; wave(0); status(t("Слушаю…", "Listening…")); }
+    else panel.style.setProperty("--level", 0);
+  }
+  if (has("awake")) {
+    awake = news.awake;
+    panel.classList.toggle("awake", awake);
+    if (news.awake && !busy && !asking) { heard.length = 0; wave(0); status(t("Слушаю дальше", "Still listening")); }
+    else if (!news.awake && !busy && !asking && $("answer").hidden) status("Raya");
+  }
+  if (has("level")) { panel.style.setProperty("--level", news.level.toFixed(2)); wave(news.level); }
+  if (has("understanding")) { panel.classList.toggle("working", news.understanding || busy); if (news.understanding) status(t("Разбираю…", "One moment…")); }
+  if (has("silence")) { answer(t("Не расслышала. Скажи ещё раз?", "I didn't catch that. Say it again?")); status("Raya"); }
+  if (has("heard")) { begin(); showAsked(news.heard); status(news.heard); }
+  if (has("busy")) {
+    busy = news.busy;
+    panel.classList.toggle("working", busy);
+    if (busy) { show("ideas", false); show("foot", false); } else { $("said").value = ""; fold(); }
+    if (!busy) $("said").placeholder = invites();
+  }
+  if (has("status")) status({ waking: t("Просыпаюсь…", "Waking up…"), thinking: t("Думаю…", "Thinking…"), driving: t("Работаю. Esc дважды — стоп", "Working. Esc twice stops me"), asking: t("Работаю…", "Working…") }[news.status]);
+  if (has("step")) {
+    $("steps").append(make("li", { title: news.step }, icon("check"), make("span", { textContent: news.step })));
+    show("steps", true);
+    const most = place === "corner" ? 3 : 6;
+    [...$("steps").children].forEach((it, n, all) => it.hidden = n < all.length - most);
+  }
+  if (has("text")) {
+    if (fresh) { $("answer").textContent = ""; fresh = false; }
+    $("answer").textContent += news.text; show("answer", true);
+  }
+  if (has("done")) { answer(news.done); status(t("Готово", "Done")); }
+  if (has("note")) answer(news.note);
+  if (has("error")) {
+    const none = news.error.startsWith("Raya has no model yet");
+    answer(translated(news.error), true); status(t("Не получилось", "That didn't work"));
+    if (none) $("answer").append(" ", make("a", { textContent: t("Открыть настройки", "Open settings"), onclick: () => $("gear").click() }));
+  }
+  if (has("reminder")) { isReminder = true; begin(); status(t("Напоминание", "Reminder")); answer(news.reminder); }
+  if (has("ask")) {
+    asking = news.ask !== null;
+    panel.classList.toggle("asking", asking);
+    show("question", asking);
+    if (asking) {
+      // “What” — in which app. Commands and plans are shown as they are.
+      const [, what, app] = news.ask.match(/^(“[^]*”) — ([^\n]+)$/) || [, news.ask];
+      $("question").firstChild.textContent = t("Можно?", "May I?") + (app ? " · " + app : "");
+      $("question").querySelector("p").textContent = what;
+      status(t("Нужен твой ответ", "I need your answer"));
+      if (place === "center") $("no").focus();
+    }
+  }
+  if (has("needs")) { view = "settings"; tab = "voice"; send("settings"); }
+  if (has("models")) { models = news; opened = "service"; settings(); }
+  if (has("found")) { ({ found, wrong } = news); isSearching = false; settings(); reveal(); }
+  if (has("chosen")) fetch(news.chosen);
+  if (has("download")) {
+    if (news.share === null) delete shares[news.download]; else shares[news.download] = news.share;
+    if (news.failed && /^(own:|speech:|voice$)/.test(news.download) && view === "settings") { wrong = news.failed; opened = news.download.split(":")[0]; }
+    else if (news.failed) { shares = {}; talk(); answer(translated(news.failed), true); }
+    const bar = view === "welcome" ? null : document.querySelector(`[data-bar="${CSS.escape(news.download)}"] i`);
+    if (bar && news.share !== null) bar.style.width = (news.share * 100).toFixed(1) + "%"; else if (view !== "talk" && state) { settings(); if (news.failed) reveal(); }
+  }
+  next();
+  look();
+  clearTimeout(leaving);
+  // With nothing to read she goes at once, unless she's still listening.
+  const isDone = !busy && !asking && !listening && !awake && !panel.classList.contains("working");
+  if (place === "corner" && !isReminder && isDone) leaving = setTimeout(leave, $("answer").textContent ? 12000 : 1500);
+}
+/** In the corner an answer goes away by itself, unless it's being read. A reminder waits. */
+let leaving = 0;
+function leave() { if (place !== "corner" || busy || asking || listening || awake) return; if ($("panel").matches(":hover")) leaving = setTimeout(leave, 4000); else send("hide"); }
+function answer(text, bad) { $("answer").textContent = text; $("answer").className = bad ? "bad" : ""; show("answer", !!text); show("ideas", false); show("foot", false); fresh = true; }
+/** How she got there matters less once she's there. */
+function fold() {
+  const n = $("steps").children.length;
+  if (n < 2) return show("steps", false);
+  show("steps", false);
+  [...$("steps").children].forEach(it => it.hidden = false);
+  $("count").replaceChildren(t("Шагов: {}", "Steps: {}", n), icon("next"));
+  show("count", true);
+}
+
+// Settings
+
+const size = bytes => bytes < 999e6 ? t("{} МБ", "{} MB", Math.round(bytes / 1e6)) : t("{} ГБ", "{} GB", (bytes / 1e9).toFixed(1).replace(".", WORDS.language === "en" ? "." : ","));
+const about = (name, soft, extra, ...more) => make("div", { className: "about" }, make("div", { className: "name" }, name, extra ? make("em", { textContent: "  " + extra }) : null), soft ? make("div", { className: "soft", textContent: soft }) : null, ...more);
+const line = (...inside) => make("div", { className: "line" }, ...inside);
+const group = (...lines) => make("div", { className: "group" }, ...lines);
+const ready = text => make("span", { className: "ready" }, icon("check"), text);
+const button = (text, onclick, isMain) => make("button", { className: "button" + (isMain ? " main" : ""), textContent: text, onclick });
+const toggle = (name, on, text, soft) => make("label", { className: "line" }, about(text, soft), make("input", { type: "checkbox", checked: on, onchange() { send("switch", { name, value: this.checked }); } }));
+function progress(what) {
+  if (!(what in shares)) return null;
+  const bar = make("div", { className: "bar" }, make("i"));
+  bar.dataset.bar = what; bar.firstChild.style.width = shares[what] * 100 + "%";
+  return bar;
+}
+function fetch(...all) { for (const what of all) { shares[what] = 0; send("download", { value: what }); } wrong = null; settings(); }
+const halt = what => make("button", { className: "icon small", title: t("Остановить", "Stop"), ariaLabel: t("Остановить", "Stop"), onclick(e) { e.stopPropagation(); this.disabled = true; send("halt", { value: what }); } }, icon("close"));
+const missing = (what, bytes) => what in shares ? halt(what) : button(t("Скачать {}", "Download {}", size(bytes)), () => fetch(what), true);
+const asked = new Set();
+/** The switch itself is in the system's settings, which Raya opens. */
+function permit(on, name, soft, what) {
+  if (on) return line(about(name, soft), ready(t("разрешено", "allowed")));
+  const next = what === "see" ? t("Включи Raya в открывшихся настройках, а если её там нет, добавь кнопкой «+». Потом выйди из неё и открой снова.", "Switch Raya on in the settings that opened, or add her there with “+”. Then quit her and open her again.") : t("Включи Raya в открывшихся настройках.", "Switch Raya on in the settings that opened.");
+  const ask = () => { asked.add(what); send("allow", { value: what }); settings(); };
+  return line(about(name, asked.has(what) ? next : soft), button(asked.has(what) ? t("Открыть снова", "Open again") : t("Разрешить", "Allow"), ask, view !== "welcome"));
+}
+
+function closes() { const it = make("button", { className: "icon", style: "margin: -6px -8px 0 0", onclick: () => send("hide") }); dress(it, "close", t("Закрыть", "Close")); return it; }
+function leaveSettings() { talk(); begin(); ideas(); $("said").focus(); next(); }
+
+function settings() {
+  if (!state || capturing) return;
+  const s = state.settings;
+  show("top", false); show("talk", false); show("ideas", false); show("foot", false);
+  if (view === "welcome") return welcome(s);
+  const box = $("settings"), scroll = box.querySelector("main")?.scrollTop, focus = document.activeElement?.id;
+  const typed = Object.fromEntries(["key", "url", "own"].map(id => [id, box.querySelector("#" + id)?.value]));
+  const tabs = { model: ["chip", t("Модель", "Model"), modelTab], voice: ["mic", t("Голос", "Voice"), voiceTab], computer: ["screen", t("Компьютер", "Computer"), computerTab], memory: ["clock", t("Память", "Memory"), memoryTab] };
+  box.replaceChildren(
+    make("nav", {}, make("button", { className: "back", onclick: leaveSettings }, icon("back"), t("Назад", "Back")),
+      ...Object.entries(tabs).map(([id, [picture, name]]) => make("button", { className: tab === id ? "on" : "", ariaCurrent: tab === id ? "page" : null, onclick() { tab = id; settings(); box.querySelector("nav .on").focus(); } }, icon(picture), name)),
+      make("span", { className: "gap" }), make("button", { onclick: () => send("quit") }, icon("off"), t("Выйти из Raya", "Quit Raya")), make("span", { className: "soft", style: "padding: 6px 10px 2px", textContent: "Raya " + state.version })),
+    make("main", {}, make("div", { className: "head" }, make("h1", { textContent: tabs[tab][1] }), closes()), ...tabs[tab][2](s, typed)));
+  show("welcome", false); show("settings", true);
+  if (box.dataset.tab === tab) { box.querySelector("main").scrollTop = scroll || 0; if (focus) $(focus)?.focus(); }
+  box.dataset.tab = tab;
+}
+
+/** One of several, with what it is and what can be done with it. */
+function choice(name, on, choose, words, control) {
+  const radio = make("input", { type: "radio", name, checked: on, onclick(e) { e.preventDefault(); e.stopPropagation(); choose(); } });
+  return make("div", { className: "line pick", onclick: choose }, radio, words, control);
+}
+const turn = id => () => { opened = opened === id ? null : id; wrong = null; settings(); reveal(); };
+/** A button in a line that can be clicked itself. */
+const inLine = (text, onclick, isMain) => button(text, e => { e.stopPropagation(); onclick(); }, isMain);
+
+function modelTab(s, typed) {
+  const local = state.local, isOwn = s.brain.prefers === "local" || !s.brain.service;
+  const chosen = !isOwn ? "service" : local.own ? "own" : s.brain.local || local.suits;
+  const pick = (id, ...rest) => choice("model", chosen === id, ...rest);
+  const known = (id, name, soft) => {
+    const file = local[id], what = file.ready && file.sees === false ? t("Скачать зрение", "Get sight") : null;
+    const choose = () => { if (file.ready) { send("prefers", { value: "local" }); send("local", { value: id }); } };
+    const control = id in shares ? halt(id) : !file.ready ? make("button", { className: "button main", textContent: t("Скачать {}", "Download {}", size(file.bytes)), onclick(e) { e.stopPropagation(); fetch(id); } })
+      : what && id === "middle" ? make("button", { className: "button", textContent: what, title: size(366894560), onclick(e) { e.stopPropagation(); fetch(id); } }) : null;
+    return pick(id, choose, about(name, soft, local[id].name + (id === local.suits ? " · " + t("советую", "my pick") : ""), progress(id)), control);
+  };
+  const connected = s.brain.service && s.brain.model;
+  const service = connected ? `${state.services.find(x => x.id === s.brain.service)?.name} · ${s.brain.model}` : null;
+  const own = Object.keys(shares).find(w => w.startsWith("own:"));
+  const lines = local.supported ? [
+    known("middle", t("Умная", "Smart"), t("Отвечает, работает в окнах, видит экран. 3,5 ГБ памяти, пока думает.", "Answers, works in windows, sees the screen. 3.5 GB of memory while it thinks.")),
+    known("small", t("Быстрая", "Quick"), t("Отвечает, ищет, напоминает. Окна не трогает. 1,7 ГБ памяти.", "Answers, searches, reminds. Leaves windows alone. 1.7 GB of memory.")),
+  ] : [make("div", { className: "empty", textContent: t("Для этого компьютера своей модели пока нет.", "There is no model for this computer yet.") })];
+  lines.push(pick("service", connected ? () => send("prefers", { value: "auto" }) : turn("service"),
+    about(t("Сервис", "A service"), t("Сильнее всех, но запросы и содержимое нужных окон уходят в интернет.", "The strongest, but requests and the windows in use go to the internet."), service),
+    make("button", { className: "button", textContent: t("Настроить", "Set up"), onclick(e) { e.stopPropagation(); turn("service")(); } })));
+  if (opened === "service") lines.push(serviceForm(s, typed));
+  if (local.supported) {
+    lines.push(pick("own", turn("own"), about(t("Своя", "Your own"), state.hasMlx ? t("Любая в формате GGUF или MLX.", "Any in GGUF or MLX format.") : t("Любая в формате GGUF.", "Any in GGUF format."), local.own?.name, own ? progress(own) : null),
+      own ? halt(own) : make("button", { className: "button", textContent: t("Выбрать", "Choose"), onclick(e) { e.stopPropagation(); turn("own")(); } })));
+    if (opened === "own" && !own) lines.push(ownForm(local, typed));
+  }
+  return [group(...lines), make("h2", { textContent: t("Батарея", "Battery") }), group(toggle("savesPower", s.savesPower, t("Беречь заряд", "Save power"), t("От батареи думаю моделью поменьше.", "On battery I think with the smaller model.")))];
+}
+
+/** What was opened below a line may be further down than one sees. */
+function reveal() { const more = document.querySelector("#settings .more"); more?.previousElementSibling.scrollIntoView({ block: more.offsetHeight > 380 ? "start" : "nearest" }); more?.scrollIntoView({ block: "nearest" }); }
+
+/** Two ways to a model of one's own: what's on this computer, or Hugging Face. */
+function ownForm(local, typed) {
+  const input = make("input", { id: "own", className: "text", spellcheck: false, placeholder: t("Название или ссылка", "A name or a link"), ariaLabel: t("Название или ссылка", "A name or a link"), value: typed.own ?? "", onkeydown(e) { if (e.key === "Enter") find(); } });
+  const find = () => {
+    const words = input.value.trim();
+    if (!words) return input.focus();
+    // Written out, a file on this computer.
+    if (/^([/~]|[A-Za-z]:\\)/.test(words)) return fetch("own:" + words);
+    found = null; wrong = null; isSearching = true; send("search", { value: words }); settings();
+  };
+  const row = (name, soft, control) => make("div", { className: "found" }, about(name, soft), control);
+  const many = n => new Intl.NumberFormat(WORDS.language, { notation: "compact" }).format(n);
+  const offer = it => {
+    // The model itself, and room for what it reads and writes.
+    const isTooBig = it.bytes / 2 ** 30 + 1 > state.memory * .75, isHere = local.downloaded.includes(it.name);
+    const soft = isTooBig ? t("Слишком большая для этого компьютера", "Too large for this computer") : it.downloads ? t("Скачиваний за месяц: {}", "Downloads this month: {}", many(it.downloads)) : null;
+    return row(it.name, soft, button(isHere ? t("Взять", "Use it") : t("Скачать {}", "Download {}", size(it.bytes)), () => fetch("own:" + it.name), !isTooBig));
+  };
+  const here = found ? [] : local.downloaded.filter(name => name !== local.own?.name).map(name => row(name, t("Уже скачана", "Downloaded already"), button(t("Взять", "Use it"), () => fetch("own:" + name))));
+  return make("div", { className: "more" },
+    row(t("С этого компьютера", "From this computer"), state.hasMlx ? t("Файл GGUF или папка MLX. Останется там, где лежит.", "A GGUF file or an MLX folder. It stays where it is.") : t("Файл GGUF. Останется там, где лежит.", "A GGUF file. It stays where it is."),
+      make("button", { className: "button main with", onclick: () => send("choose", { value: "own" }) }, icon("folder"), t("Открыть…", "Open…"))),
+    ...here,
+    row(t("С Hugging Face", "From Hugging Face"), t("Поищи по названию, например Qwen или Gemma.", "Search by name, such as Qwen or Gemma.")),
+    make("div", { className: "buttons" }, input, make("button", { className: "button main", textContent: isSearching ? t("Ищу…", "Searching…") : t("Найти", "Search"), disabled: isSearching, onclick: find })),
+    found && !found.length && !wrong ? make("div", { className: "soft", textContent: t("Ничего подходящего не нашлось.", "Nothing suitable was found.") }) : null,
+    ...(found || []).map(offer),
+    wrong && make("div", { className: "wrong", textContent: translated(wrong) }));
+}
+
+function serviceForm(s, typed) {
+  const it = state.services.find(x => x.id === (formService ?? (s.brain.service || "openrouter"))) || state.services[0];
+  const select = make("select", { ariaLabel: t("Сервис", "Service"), onchange() { formService = this.value; models = null; settings(); } }, ...state.services.map(x => make("option", { value: x.id, textContent: x.name, selected: x.id === it.id })));
+  const url = it.id === "custom" ? make("input", { id: "url", className: "text", placeholder: "http://127.0.0.1:11434/v1", ariaLabel: t("Адрес", "Address"), value: typed.url ?? s.brain.url }) : null;
+  const key = make("input", { id: "key", className: "text", type: "password", autocomplete: "off", placeholder: it.hasKey ? t("Ключ сохранён", "Key saved") : t("Ключ", "Key"), ariaLabel: t("Ключ", "Key"), value: typed.key ?? "" });
+  const connect = make("button", { className: "button main", textContent: t("Подключить", "Connect"), onclick() { this.disabled = true; send("connect", { service: it.id, key: key.value, url: url?.value ?? "" }); setTimeout(() => this.disabled = false, 4000); } });
+  const list = models?.service === it.id ? make("select", { ariaLabel: t("Модель", "Model"), onchange() { const chosen = this.value; models = null; opened = null; send("model", { service: it.id, value: chosen, url: url?.value ?? "" }); } }, make("option", { value: "", textContent: t("Выбери модель…", "Choose a model…"), disabled: true, selected: true }), ...models.models.map(m => make("option", { value: m, textContent: m }))) : null;
+  return make("div", { className: "more" }, make("div", { className: "buttons" }, select, url), make("div", { className: "buttons" }, key, connect), list && make("div", { className: "buttons" }, list),
+    it.page ? make("a", { className: "soft", style: "color: var(--blue); justify-self: start", textContent: t("Где взять ключ", "Where to get a key"), onclick: () => send("browse", { value: it.page }) }) : null);
+}
+
+const language = s => make("select", { id: "language", ariaLabel: t("Язык", "Language"), onchange() { send("language", { value: this.value, view }); } },
+  make("option", { value: "", textContent: t("Как в системе", "The same as the system"), selected: !s.language }), ...state.languages.map(l => make("option", { value: l.code, textContent: l.name, selected: l.code === s.language })));
+const wakes = s => toggle("wakes", s.voice.wakes, t("Откликаться на «Эй, Рая»", "Answer to “Hey Raya”"), t("Микрофон слушает всё время, но ничего не сохраняет и никуда не отправляет.", "The microphone listens all the time, but nothing is kept or sent anywhere."));
+const HEARS = {
+  gigaam: () => [t("Лучшая", "The best"), t("Русский, английский, азербайджанский и ещё 18 языков.", "Russian, English, Azerbaijani and 18 more languages.")],
+  whisper: () => [t("Для любого языка", "For any language"), t("Около ста языков, среди них турецкий и украинский. Думает дольше.", "About a hundred languages, Turkish and Ukrainian among them. Takes longer.")],
+  light: () => [t("Лёгкая", "Light"), t("Русский и английский. Для слабых компьютеров; имя иногда пропускает.", "Russian and English. For slow computers; now and then it misses my name.")],
+  parakeet: () => [t("Европейская", "European"), t("25 языков Европы, русский и украинский тоже.", "25 languages of Europe, Russian and Ukrainian too.")],
+};
+/** What understands speech: the one in use, and below it all there are. */
+function speechLines() {
+  const speech = state.speech, own = Object.keys(shares).find(w => w.startsWith("speech:") && !HEARS[w.slice(7)]);
+  const lines = [line(about(t("Понимать речь", "Understand speech"), t("Прямо на компьютере, без интернета.", "On this computer, offline."), speech.name, progress("speech")),
+    make("div", { className: "stack" }, "speech" in shares ? halt("speech") : speech.ready || speech.id === "own" ? null : missing("speech", speech.bytes), button(opened === "speech" ? t("Свернуть", "Fold up") : t("Другая…", "Another…"), turn("speech"))))];
+  if (opened !== "speech") return lines;
+  for (const it of speech.models) {
+    const id = "speech:" + it.id, [name, soft] = HEARS[it.id](), on = speech.id === it.id;
+    const choose = () => { if (it.ready && !on) send("speech", { value: it.id }); };
+    lines.push(choice("speech", on, choose, about(name, soft, it.name + (it.id === speech.suits ? " · " + t("советую", "my pick") : ""), progress(id)),
+      id in shares ? halt(id) : it.ready || on && "speech" in shares ? null : inLine(t("Скачать {}", "Download {}", size(it.bytes)), () => fetch(id), !on)));
+  }
+  lines.push(choice("speech", speech.id === "own", () => send("choose", { value: "speech" }), about(t("Своя", "Your own"), t("Файл GGUF с моделью речи. Останется там, где лежит.", "A GGUF file with a speech model. It stays where it is."), speech.id === "own" ? speech.name : null, own ? progress(own) : null),
+    own ? halt(own) : inLine(t("Открыть…", "Open…"), () => send("choose", { value: "speech" }))));
+  if (wrong) lines.push(make("div", { className: "more" }, make("div", { className: "wrong", textContent: translated(wrong) })));
+  return lines;
+}
+
+/** Her own voice: the lively one is downloaded once and can sound in several ways. */
+function voiceLines() {
+  const voice = state.voice;
+  if (!voice.bytes) return [];
+  if (!voice.ready) return [line(about(t("Живой голос", "A lively voice"), t("Почти как человек, прямо на компьютере. Пока говорю голосом системы.", "Almost like a person, on this computer. For now I speak with the system's voice."), null, progress("voice"), wrong && opened === "voice" ? make("div", { className: "wrong", textContent: translated(wrong) }) : null), missing("voice", voice.bytes))];
+  const name = id => id === "" ? t("Системный", "The system's") : id[0] === "F" ? t("Женский {}", "Woman {}", id.slice(1)) : t("Мужской {}", "Man {}", id.slice(1));
+  const chip = id => make("button", { className: "button" + (voice.chosen === id ? " main" : ""), ariaPressed: String(voice.chosen === id), textContent: name(id), onclick: () => send("speaker", { value: id }) });
+  return [line(about(t("Мой голос", "My voice"), t("Нажми, и я скажу им пару слов.", "Press one, and I say a few words with it."))),
+    make("div", { className: "voices" }, make("div", { className: "buttons" }, ...[...voice.all, ""].map(chip))),
+    line(make("a", { className: "soft", style: "color: var(--blue)", textContent: t("Supertonic 3 от Supertone, условия", "Supertonic 3 by Supertone, terms"), onclick: () => send("browse", { value: "https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE" }) }))];
+}
+
+function voiceTab(s) {
+  const shortcut = make("button", { className: "button", ariaLabel: t("Сменить клавиши", "Change the shortcut"), onclick() { capture(this); } }, keys(s.shortcut).join(" "));
+  return [
+    group(...speechLines(),
+      wakes(s)),
+    make("h2", { textContent: t("Как я говорю", "How I speak") }),
+    group(toggle("aloud", s.voice.answersAloud, t("Отвечать вслух", "Answer aloud"), t("Когда говоришь голосом.", "When you speak to me.") + (s.voice.wakes ? " " + t("Скажи «Рая, стоп», и я замолчу.", "Say “Raya, stop” and I'm silent.") : "")), ...voiceLines()),
+    make("h2", { textContent: t("Клавиши", "Shortcut") }),
+    group(shortcutWorks || !state.listens ? line(about(t("Зажать и говорить", "Hold to speak"), shortcutWorks ? t("Нажми один раз, чтобы написать.", "Press once to type.") : t("Заняты другой программой, выбери другие.", "Taken by another program, choose others.")), shortcut) : make("div", { className: "empty", textContent: byHand() })),
+  ];
+}
+
+function computerTab(s) {
+  return [
+    group(permit(state.canDrive, t("Нажимать и печатать", "Click and type"), t("Чтобы работать в приложениях за тебя.", "To work in apps for you."), "drive"),
+      permit(state.canSee, t("Видеть экран", "See the screen"), t("Для окон, которые о себе ничего не рассказывают. Снимки живут только в памяти.", "For windows that tell nothing about themselves. Pictures are kept in memory only."), "see")),
+    make("h2", { textContent: t("Поведение", "Behaviour") }),
+    group(toggle("rehearses", s.rehearses, t("Сначала показывать план", "Show the plan first"), t("Скажу, что сделаю в приложении, и спрошу.", "I say what I'll do in an app, and ask.")),
+      toggle("autostart", state.autostart, t("Запускаться вместе с компьютером", "Start with the computer")),
+      line(about(t("Язык", "Language")), language(s))),
+    state.hasBall && make("h2", { textContent: t("Шарик на экране", "Ball on the screen") }),
+    state.hasBall && group(toggle("ball", s.ball.shows, t("Показывать", "Show it"), t("Нажми на него и говори. Перетащи куда угодно, правой кнопкой — меню.", "Click it and speak. Drag it anywhere, right click for a menu.")),
+      s.ball.shows && toggle("walks", s.ball.walks, t("Пусть гуляет", "Let it walk"), t("Иногда откатывается чуть в сторону и возвращается.", "Now and then it rolls a little to the side, and comes back."))),
+  ];
+}
+
+function memoryTab() {
+  const list = (all, name, soft, forget, empty) => group(...(all.length ? all.map(it => line(about(name(it), soft(it)), make("button", { className: "icon small", title: t("Убрать", "Remove"), ariaLabel: t("Убрать", "Remove"), onclick: () => forget(it) }, icon("close")))) : [make("div", { className: "empty", textContent: empty })]));
+  return [
+    make("h2", { style: "margin-top: 0", textContent: t("Напоминания", "Reminders") }),
+    list(state.reminders, r => r.message, r => r.when, r => send("cancel", { value: r.id }), t("Пока нет. Скажи: «Напомни через час позвонить».", "None yet. Say: “Remind me to call in an hour”.")),
+    make("h2", { textContent: t("Чему научилась", "What I've learned") }),
+    list(state.learned, c => c.phrase.replaceAll("{}", "…"), c => t("Повторяю сама, без модели. Шагов: {}", "I repeat it by myself, without a model. Steps: {}", c.steps), c => send("forget", { value: c.phrase }), t("Что сделаю в приложении один раз, дальше повторю сама и сразу.", "What I do in an app once, I repeat by myself from then on.")),
+  ];
+}
+
+/** The first start: what's needed, each with its own button, and one for all of it. */
+function welcome(s) {
+  const best = state.local[state.local.suits], needed = [[state.local.suits, best], ["speech", state.speech]].filter(([, file]) => !file.ready && (state.local.supported || file !== best));
+  const isLoading = needed.some(([id]) => id in shares), all = needed.reduce((n, [, file]) => n + file.bytes, 0);
+  const bar = make("div", { className: "bar" }, make("i"));
+  bar.firstChild.style.width = needed.reduce((n, [id, file]) => n + (shares[id] || 0) * file.bytes, 0) / (all || 1) * 100 + "%";
+  const done = () => { leaveSettings(); };
+  $("welcome").replaceChildren(
+    make("div", { className: "head" }, $("mark").cloneNode(true), closes()),
+    make("h1", { textContent: t("Привет, я Рая", "Hi, I'm Raya") }),
+    make("p", { textContent: t("Живу на компьютере и делаю на нём дела. Скажи или напиши: открою, найду, напомню, напишу.", "I live on your computer and do things on it. Say it or type it: I open, find, remind and write.") }),
+    group(
+      line(about(t("Понимать и думать", "Understand and think"), !needed.length ? t("Работает без интернета, сказанное не покидает компьютер.", "Works offline, and what you say stays here.")
+        : isLoading ? t("Качаю. Простые команды уже работают.", "Downloading. Simple commands work already.") : t("Две бесплатные модели, {}. Работают без интернета, сказанное не покидает компьютер.", "Two free models, {}. They work offline, and what you say stays here.", size(all)), null, isLoading ? bar : null), !needed.length ? ready(t("готово", "ready")) : null),
+      permit(state.canDrive, t("Нажимать и печатать за тебя", "Click and type for you"), null, "drive"),
+      state.canSee ? null : permit(false, t("Видеть экран", "See the screen"), null, "see"),
+      wakes(s)),
+    make("div", { className: "buttons" },
+      needed.length && !isLoading ? button(t("Скачать и начать", "Download and start"), () => fetch(...needed.map(([id]) => id)), true) : button(t("Начать", "Start"), done, true),
+      isLoading ? null : button(t("Настроить самому", "Set it up myself"), () => { view = "settings"; settings(); })));
+  show("settings", false); show("welcome", true);
+}
+
+// Some desktops on Wayland give programs no shortcuts.
+const byHand = () => t("Чтобы звать меня клавишами, добавь в настройках системы сочетание для команды: {}", "To call me with keys, add a shortcut for this command in the system's settings: {}", state.listens);
+const keys = s => s.split("+").map(k => ({ ctrl: state?.isMac ? "⌃" : "Ctrl", control: state?.isMac ? "⌃" : "Ctrl", shift: state?.isMac ? "⇧" : "Shift", alt: state?.isMac ? "⌥" : "Alt", super: state?.isMac ? "⌘" : "Win", cmd: "⌘", space: t("Пробел", "Space") })[k.toLowerCase()] || k.replace(/^Key|^Digit/, "").toUpperCase());
+function capture(button) {
+  capturing = true;
+  button.textContent = t("Нажми новые…", "Press new ones…");
+  const end = () => { capturing = false; removeEventListener("keydown", on, true); settings(); };
+  const on = e => {
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === "Escape") return end();
+    if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
+    const held = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean);
+    // One key alone would be taken away from every other program.
+    if (!held.length && !/^F\d+$/.test(e.code)) return;
+    state.settings.shortcut = [...held, e.code === "Space" ? "space" : e.code].join("+");
+    send("shortcut", { value: state.settings.shortcut });
+    end();
+  };
+  addEventListener("keydown", on, true);
+}
+
+next();
+new ResizeObserver(() => send("height", { value: Math.ceil($("panel").getBoundingClientRect().height) })).observe($("panel"));
+send("ready");
+</script>
+</body>
+</html>

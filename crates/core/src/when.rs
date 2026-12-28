@@ -1,6 +1,9 @@
 //! Finding a moment in what someone said: "in 20 minutes", "завтра в 9", "в семь вечера".
 
-use crate::words::number;
+use crate::{
+    language::{Language, fill},
+    words::number,
+};
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone, Timelike};
 use std::ops::Range;
 
@@ -25,19 +28,29 @@ pub fn length(words: &[&str]) -> Option<(Duration, usize)> {
         })
     };
     match words {
-        ["полчаса", ..] => return Some((Duration::minutes(30), 1)),
+        ["полчаса" | "half an hour", ..] => return Some((Duration::minutes(30), 1)),
+        ["an", "half an hour", ..] => return Some((Duration::minutes(30), 2)),
         ["half", "an", "hour", ..] => return Some((Duration::minutes(30), 3)),
         ["полтора", "часа", ..] => return Some((Duration::minutes(90), 2)),
         ["a" | "an", word, ..] => return unit(word).map(|s| (Duration::seconds(s), 2)),
         _ => (),
     }
-    let (mut total, mut end) = match words.first().and_then(|w| unit(w)) {
-        Some(seconds) => (Duration::seconds(seconds), 1),
-        None => {
-            let (n, taken) = number(words)?;
-            (Duration::seconds(unit(words.get(taken)?)?.checked_mul(n.into())?), taken + 1)
-        }
+    let part = |at: usize| match words.get(at) {
+        Some(&"and a half") => 2,
+        Some(&"and a quarter") => 4,
+        _ => 0,
     };
+    let (n, taken) = if words.first().is_some_and(|w| unit(w).is_some()) { (1, 0) } else { number(words)? };
+    // Languages differ in where the half goes: "one and a half hours", "une heure et demie".
+    let inner = part(taken);
+    let taken = taken + usize::from(inner > 0);
+    let seconds = unit(words.get(taken)?)?;
+    let (mut total, mut end) = (Duration::seconds(seconds.checked_mul(n.into())?), taken + 1);
+    let share = inner.max(part(end));
+    if share > 0 {
+        total += Duration::seconds(seconds / share);
+        end += usize::from(inner == 0);
+    }
     // "1 hour and 20 minutes", "час 20 минут".
     let joint = usize::from(matches!(words.get(end), Some(&"и" | &"and")));
     if let Some((more, used)) = words.get(end + joint..).filter(|r| r.first().is_some_and(|w| number(&[w]).is_some())).and_then(length)
@@ -50,18 +63,20 @@ pub fn length(words: &[&str]) -> Option<(Duration, usize)> {
 }
 
 fn after(words: &[&str], now: DateTime<Local>) -> Option<(DateTime<Local>, usize)> {
-    if !matches!(words.first()?, &"через" | &"in" | &"after") {
+    let is_before = matches!(words.first()?, &"через" | &"in" | &"after");
+    let (length, taken) = length(&words[usize::from(is_before)..])?;
+    // "20 minutes later" says the same.
+    if !is_before && words.get(taken) != Some(&"later") {
         return None;
     }
-    let (length, taken) = length(&words[1..])?;
     Some((now.checked_add_signed(length)?, taken + 1))
 }
 
 fn on_the_clock(words: &[&str], now: DateTime<Local>) -> Option<(DateTime<Local>, usize)> {
     let day = |word: &str| match word {
-        "сегодня" | "today" => Some(0),
+        "сегодня" | "today" | "tonight" => Some(0),
         "завтра" | "tomorrow" => Some(1),
-        "послезавтра" => Some(2),
+        "послезавтра" | "day after tomorrow" => Some(2),
         _ => None,
     };
     let mut at = 0;
@@ -69,14 +84,31 @@ fn on_the_clock(words: &[&str], now: DateTime<Local>) -> Option<(DateTime<Local>
     if days.is_some() {
         at = 1;
     }
-    let is_time = matches!(words.get(at), Some(&"в" | &"во" | &"at" | &"к"));
+    // "Tomorrow evening at 8".
+    let early = match words.get(at) {
+        Some(&("утром" | "morning" | "am")) => Some("am"),
+        Some(&("вечером" | "днем" | "evening" | "afternoon" | "pm")) => Some("pm"),
+        _ => None,
+    };
+    at += usize::from(early.is_some());
+    let early = early.or((words.first() == Some(&"tonight")).then_some("pm"));
+    let is_hour = |w: &&str| number(&[w]).is_some() || w.contains(':');
+    // Turkish has one word for "at" and "hour".
+    let is_time = matches!(words.get(at), Some(&"в" | &"во" | &"at" | &"к"))
+        || matches!(words.get(at), Some(&"hour")) && words.get(at + 1).is_some_and(is_hour);
     let clock = is_time.then(|| time(&words[at + 1..])).flatten();
     let Some((hour, minute, is_sure, taken)) = clock else {
         // A day alone means its morning.
-        let days = days.filter(|d| *d > 0)?;
-        return moment(now, days, 9, 0).map(|m| (m, 1));
+        let hour = if early == Some("pm") { 19 } else { 9 };
+        return moment(now, days?, hour, 0).filter(|m| *m > now).map(|m| (m, at));
     };
     at += 1 + taken;
+    let (hour, is_sure) = match early {
+        Some("pm") if !is_sure && hour < 12 => (hour + 12, true),
+        Some("am") if !is_sure && hour == 12 => (0, true),
+        Some(_) => (hour, true),
+        None => (hour, is_sure),
+    };
     if days.is_none()
         && let Some(named) = words.get(at).and_then(|w| day(w))
     {
@@ -104,8 +136,16 @@ fn time(words: &[&str]) -> Option<(u32, u32, bool, usize)> {
         }
     };
     let mut is_sure = joined.contains(':') && hour > 12 || joined.starts_with('0');
-    if matches!(words.get(taken), Some(&"час" | &"часа" | &"часов" | &"o'clock")) {
+    if matches!(words.get(taken), Some(&"час" | &"часа" | &"часов" | &"o'clock" | &"hour")) {
         taken += 1;
+    }
+    let part = match words.get(taken) {
+        Some(&"and a half") => 30,
+        Some(&"and a quarter") => 15,
+        _ => 0,
+    };
+    if part > 0 && minute == 0 {
+        (minute, taken) = (part, taken + 1);
     }
     if !joined.contains([':', '.'])
         && let Some((m, used)) = words.get(taken..).and_then(number)
@@ -120,8 +160,8 @@ fn time(words: &[&str]) -> Option<(u32, u32, bool, usize)> {
     let named = half.or_else(|| {
         let word = *words.get(taken)?;
         let half = match word {
-            "утра" | "ночи" | "am" => "am",
-            "вечера" | "дня" | "pm" => "pm",
+            "утра" | "ночи" | "am" | "утром" => "am",
+            "вечера" | "дня" | "pm" | "вечером" => "pm",
             _ => return None,
         };
         taken += 1;
@@ -144,14 +184,18 @@ fn moment(now: DateTime<Local>, days: i64, hour: u32, minute: u32) -> Option<Dat
 }
 
 /// "19:05", or with the day when it isn't today.
-pub fn say(moment: DateTime<Local>, now: DateTime<Local>, is_russian: bool) -> String {
+pub fn say(moment: DateTime<Local>, now: DateTime<Local>, language: Language) -> String {
+    use Language::{English, French, Italian, Portuguese, Spanish};
     let clock = format!("{:02}:{:02}", moment.hour(), moment.minute());
-    match ((moment.date_naive() - now.date_naive()).num_days(), is_russian) {
-        (0, _) => clock,
-        (1, true) => format!("завтра в {clock}"),
-        (1, false) => format!("tomorrow at {clock}"),
-        (_, true) => format!("{} в {clock}", moment.format("%d.%m")),
-        (_, false) => format!("{} at {clock}", moment.format("%d %b")),
+    let day = match language {
+        English => "%d %b",
+        French | Italian | Portuguese | Spanish => "%d/%m",
+        _ => "%d.%m",
+    };
+    match (moment.date_naive() - now.date_naive()).num_days() {
+        0 => clock,
+        1 => fill(language.say("завтра в {}", "tomorrow at {}"), &[&clock]),
+        _ => fill(language.say("{} в {}", "{} at {}"), &[&moment.format(day).to_string(), &clock]),
     }
 }
 
@@ -184,6 +228,16 @@ mod tests {
     }
 
     #[test]
+    fn the_part_of_the_day_before_the_hour() {
+        is("завтра вечером в 8 позвонить", "11 20:00", "позвонить");
+        is("завтра утром в 8", "11 08:00", "");
+        is("завтра вечером полить цветы", "11 19:00", "полить цветы");
+        is("tonight at 8 call mom", "10 20:00", "call mom");
+        is("tomorrow evening at 8", "11 20:00", "");
+        is("сегодня в 8 вечера", "10 20:00", "");
+    }
+
+    #[test]
     fn a_time_of_day() {
         is("в 19:30 позвонить", "10 19:30", "позвонить");
         is("позвонить маме в 7 вечера", "10 19:00", "позвонить маме");
@@ -210,6 +264,6 @@ mod tests {
         assert_eq!(found("в 7:75"), None);
         assert_eq!(found("через дорогу"), None);
         // Nothing overflows on absurd numbers.
-        assert_eq!(found("через 4294967295 недель").is_none(), true);
+        assert!(found("через 4294967295 недель").is_none());
     }
 }

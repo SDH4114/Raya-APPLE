@@ -4,7 +4,7 @@ param()
 
 $ErrorActionPreference = "Stop"
 $RepoUrl = if ($env:RAYA_REPO_URL) { $env:RAYA_REPO_URL } else { "https://github.com/SDH4114/Raya-APPLE.git" }
-$RepoRef = if ($env:RAYA_REPO_REF) { $env:RAYA_REPO_REF } else { "prime" }
+$RepoRef = if ($env:RAYA_REPO_REF) { $env:RAYA_REPO_REF } else { "main" }
 $NodeMajor = if ($env:RAYA_NODE_MAJOR) { [int]$env:RAYA_NODE_MAJOR } else { 22 }
 $RayaStateDir = if ($env:RAYA_HOME) { $env:RAYA_HOME } else { Join-Path $HOME ".raya" }
 

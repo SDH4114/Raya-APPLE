@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Raya
+Comment=An assistant that does things on this computer
+Comment[ru]=Ассистент, который работает на этом компьютере
+Exec=raya
+Icon=raya
+Categories=Utility;

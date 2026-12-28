@@ -23,7 +23,7 @@ export function DocRenderer({ page }: { page: DocPage }) {
       <article className="doc-article">
         <header><h1>{page.title}</h1><p>{page.description}</p></header>
         {page.sections.map((section) => <section id={section.id} key={section.id}><h2><a href={`#${section.id}`}>{section.title}</a></h2>{section.blocks.map(renderBlock)}</section>)}
-        <a className="edit-link" href={`${siteConfig.github}/edit/prime/website/content/docs.ts`} target="_blank" rel="noreferrer"><PencilLine size={15} />Edit this page on GitHub</a>
+        <a className="edit-link" href={`${siteConfig.github}/edit/main/website/content/docs.ts`} target="_blank" rel="noreferrer"><PencilLine size={15} />Edit this page on GitHub</a>
       </article>
       <nav className="doc-pagination" aria-label="Previous and next documentation pages">
         {previous ? <Link href={previous.href}><ArrowLeft size={15} /><span><small>Previous</small>{previous.title}</span></Link> : <span />}

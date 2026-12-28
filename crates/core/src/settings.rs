@@ -8,9 +8,13 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    /// Of the window and of Raya's own words, as "de"; empty means the system's.
+    pub language: String,
     pub shortcut: String,
     pub brain: Brain,
     pub voice: Voice,
+    pub ball: Ball,
+    pub window: Window,
     /// Seconds of quiet after which a model leaves memory.
     pub rest_after: u64,
     /// Go by battery and load when choosing a model.
@@ -22,9 +26,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: String::new(),
             shortcut: "ctrl+shift+space".into(),
             brain: Brain::default(),
             voice: Voice::default(),
+            ball: Ball::default(),
+            window: Window::default(),
             rest_after: 300,
             saves_power: true,
             rehearses: false,
@@ -59,15 +66,45 @@ pub enum Prefers {
 #[serde(default, rename_all = "camelCase")]
 pub struct Voice {
     pub answers_aloud: bool,
+    /// Listens for "hey Raya" all the time.
+    pub wakes: bool,
     pub model: String,
     /// Languages spoken to her, as "ru" and "en"; empty means any.
     pub languages: Vec<String>,
+    /// Which of the lively voices she has, as "F1". Empty: the system's.
+    pub speaker: String,
 }
 
 impl Default for Voice {
     fn default() -> Self {
-        Self { answers_aloud: true, model: String::new(), languages: vec![] }
+        Self { answers_aloud: true, wakes: false, model: String::new(), languages: vec![], speaker: String::new() }
     }
+}
+
+/// Raya as a small ball on the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Ball {
+    pub shows: bool,
+    /// Now and then it rolls a little to the side, and back.
+    pub walks: bool,
+    /// Where the user left it.
+    pub place: Option<(f64, f64)>,
+}
+
+impl Default for Ball {
+    fn default() -> Self {
+        Self { shows: true, walks: true, place: None }
+    }
+}
+
+/// Where the user put the window. Nothing: where Raya puts it herself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Window {
+    pub large: Option<(f64, f64)>,
+    /// The small one, in which she shows what she does in other apps.
+    pub small: Option<(f64, f64)>,
 }
 
 impl Settings {
@@ -121,6 +158,11 @@ mod tests {
         assert_eq!((settings.rest_after, settings.voice.answers_aloud, settings.shortcut.as_str()), (60, false, "ctrl+shift+space"));
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
+        // Written before the window could be moved.
+        assert_eq!(settings.window, Window::default());
+        let moved = Settings { window: Window { large: Some((12.5, -300.0)), small: None }, ..settings };
+        moved.save(folder.path()).unwrap();
+        assert_eq!(Settings::load(folder.path()).unwrap(), moved);
     }
 
     #[test]

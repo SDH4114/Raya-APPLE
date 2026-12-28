@@ -1,39 +1,60 @@
 //! macOS.
 
-use crate::{output, quiet};
+use crate::{
+    computer::is_first_look,
+    output,
+    picture::{Picture, WIDTH},
+    quiet,
+};
 use anyhow::{Context, Result, anyhow, bail};
+use block2::RcBlock;
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFType, CFTypeRef, TCFType},
     boolean::CFBoolean,
+    data::CFData,
     dictionary::{CFDictionary, CFDictionaryRef},
     number::CFNumber,
     string::{CFString, CFStringRef},
 };
+use dispatch2::DispatchQueue;
+use objc2::{AnyThread, MainThreadMarker, Message, rc::Retained, runtime::AnyClass};
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
-use objc2_foundation::{NSString, NSURL};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGDataProvider, CGImage};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
+use objc2_screen_capture_kit::{SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration};
 use raya_core::screen::{Item, Rect, Role, Screen};
 use std::{
     ffi::{CStr, c_char, c_void},
     path::PathBuf,
     ptr::null,
+    sync::{Once, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 // Apps
 
-const FOLDERS: &[&str] = &["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices"];
+const FOLDERS: &[&str] =
+    &["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices"];
 
 fn apps() -> impl Iterator<Item = PathBuf> {
     let own = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
     let folders = FOLDERS.iter().map(PathBuf::from).chain(own);
     let all = folders.flat_map(|f| std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path()));
     // One level deeper: some makers keep a folder of their own.
-    all.flat_map(|p| if p.extension().is_none() && p.is_dir() { std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect() } else { vec![p] })
-        .filter(|p| p.extension().is_some_and(|e| e == "app"))
-        // Of the system's own helpers, only the one people know.
-        .filter(|p| !p.starts_with("/System/Library/CoreServices") || p.ends_with("Finder.app"))
+    all.flat_map(|p| {
+        if p.extension().is_none() && p.is_dir() {
+            std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect()
+        } else {
+            vec![p]
+        }
+    })
+    .filter(|p| p.extension().is_some_and(|e| e == "app"))
+    // Of the system's own helpers, only the one people know.
+    .filter(|p| !p.starts_with("/System/Library/CoreServices") || p.ends_with("Finder.app"))
 }
 
 /// Names of all apps, and "browser" for whichever one opens pages.
@@ -66,7 +87,9 @@ fn processes(name: &str) -> Vec<i32> {
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
     let folder = format!("/{name}.app/Contents/MacOS/");
-    let own = |p: &&sysinfo::Process| p.exe().is_some_and(|e| e.to_string_lossy().rsplit_once(".app/").is_some() && e.to_string_lossy().contains(&folder));
+    let own = |p: &&sysinfo::Process| {
+        p.exe().is_some_and(|e| e.to_string_lossy().rsplit_once(".app/").is_some() && e.to_string_lossy().contains(&folder))
+    };
     system.processes().values().filter(own).map(|p| p.pid().as_u32() as i32).collect()
 }
 
@@ -76,7 +99,11 @@ pub fn is_open(name: &str) -> bool {
 
 /// Asks the app to quit, as its menu does: it can still ask about unsaved changes.
 pub fn close(name: &str) -> Result<()> {
-    let asked = processes(name).into_iter().filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier).filter(|a| a.terminate()).count();
+    let asked = processes(name)
+        .into_iter()
+        .filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier)
+        .filter(|a| a.terminate())
+        .count();
     if asked == 0 { bail!("{name} isn't open.") } else { Ok(()) }
 }
 
@@ -138,6 +165,9 @@ unsafe extern "C" {
     fn AXValueGetTypeID() -> usize;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFArrayRef;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGRectMakeWithDictionaryRepresentation(from: CFTypeRef, to: *mut CGRect) -> bool;
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 pub(crate) fn is_escape_down() -> bool {
@@ -145,20 +175,45 @@ pub(crate) fn is_escape_down() -> bool {
     unsafe { CGEventSourceKeyState(1, 53) }
 }
 
+pub fn has_mouse_and_keys() -> bool {
+    true
+}
+
 pub fn can_drive() -> bool {
     // SAFETY: takes nothing.
     unsafe { AXIsProcessTrusted() }
 }
 
-/// Shows the system's question, which leads to its settings.
-pub fn ask_to_drive() {
-    let options = CFDictionary::from_CFType_pairs(&[(CFString::from_static_string("AXTrustedCheckOptionPrompt"), CFBoolean::true_value())]);
-    // SAFETY: the dictionary lives until the call is over.
-    unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+/// macOS puts its own question only once, and from then on says no without a word. A permission given to an earlier build stays in its
+/// list, switched on, though it doesn't count any more. So the old one goes, Raya asks anew, and opens the place in the settings.
+fn ask_for(what: &str, is_new: &Once, ask: impl FnOnce()) {
+    // Only once: the next time it could be the one that was given a moment ago.
+    is_new.call_once(|| {
+        if let Some(own) = NSBundle::mainBundle().bundleIdentifier() {
+            let _ = output("tccutil", &["reset", what, &own.to_string()]);
+        }
+    });
+    ask();
+    let _ = quiet("open").arg(format!("x-apple.systempreferences:com.apple.preference.security?Privacy_{what}")).status();
 }
 
-/// Whose window is in front. The workspace's own answer is old on threads other than the main one.
-fn front_app() -> Option<(i32, String)> {
+pub fn ask_to_drive() {
+    static IS_NEW: Once = Once::new();
+    let options = CFDictionary::from_CFType_pairs(&[(CFString::from_static_string("AXTrustedCheckOptionPrompt"), CFBoolean::true_value())]);
+    ask_for("Accessibility", &IS_NEW, || {
+        // SAFETY: the dictionary lives until the call is over.
+        unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
+    });
+}
+
+struct Front {
+    pid: i32,
+    app: String,
+    area: Rect,
+}
+
+/// The window in front. The workspace's own answer is old on threads other than the main one.
+fn front_window() -> Option<Front> {
     // SAFETY: the list is handed over to us.
     let list = unsafe {
         let list = CGWindowListCopyWindowInfo(1 | 16, 0);
@@ -167,27 +222,134 @@ fn front_app() -> Option<(i32, String)> {
         }
         CFArray::<CFDictionary<CFString, CFType>>::wrap_under_create_rule(list)
     };
-    let number = |window: &CFDictionary<CFString, CFType>, name| window.find(CFString::from_static_string(name))?.downcast::<CFNumber>()?.to_i64();
+    let number =
+        |window: &CFDictionary<CFString, CFType>, name| window.find(CFString::from_static_string(name))?.downcast::<CFNumber>()?.to_i64();
     list.iter().find_map(|window| {
         let pid = number(&window, "kCGWindowOwnerPID")? as i32;
         let is_ordinary = number(&window, "kCGWindowLayer")? == 0 && pid != std::process::id() as i32;
-        let name = window.find(CFString::from_static_string("kCGWindowOwnerName"))?.downcast::<CFString>()?.to_string();
-        is_ordinary.then_some((pid, name))
+        let app = window.find(CFString::from_static_string("kCGWindowOwnerName"))?.downcast::<CFString>()?.to_string();
+        let bounds = window.find(CFString::from_static_string("kCGWindowBounds"))?;
+        let mut area = CGRect::default();
+        // SAFETY: the system puts a dictionary of four numbers there; anything else makes the call fail.
+        let is_read =
+            bounds.instance_of::<CFDictionary>() && unsafe { CGRectMakeWithDictionaryRepresentation(bounds.as_CFTypeRef(), &mut area) };
+        let area = Rect { x: area.origin.x, y: area.origin.y, w: area.size.width, h: area.size.height };
+        (is_ordinary && is_read).then_some(Front { pid, app, area })
     })
+}
+
+pub fn front_app() -> Option<String> {
+    front_window().map(|w| w.app)
+}
+
+// The screen as a picture
+
+pub fn can_see() -> bool {
+    // SAFETY: takes nothing.
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+pub fn ask_to_see() {
+    static IS_NEW: Once = Once::new();
+    ask_for("ScreenCapture", &IS_NEW, || {
+        // SAFETY: takes nothing.
+        unsafe { CGRequestScreenCaptureAccess() };
+    });
+}
+
+/// What the system hands over once it's ready, or an error if it takes too long.
+fn handed<T: Message + 'static>(ask: impl FnOnce(&RcBlock<dyn Fn(*mut T, *mut NSError)>)) -> Result<Retained<T>> {
+    let (found, wait) = mpsc::channel();
+    let block = RcBlock::new(move |thing: *mut T, _: *mut NSError| {
+        // SAFETY: it's valid during the call or null, and is kept from here on.
+        let _ = found.send(Handed(unsafe { Retained::retain(thing) }));
+    });
+    ask(&block);
+    wait.recv_timeout(Duration::from_secs(3)).ok().and_then(|h| h.0).context("The window can't be seen.")
+}
+
+/// Objects of ScreenCaptureKit may go from thread to thread; its answers come on one of its own.
+struct Handed<T>(Option<Retained<T>>);
+// SAFETY: see above. Only descriptions of the screen and finished pictures go through here, and nothing changes them.
+unsafe impl<T> Send for Handed<T> {}
+
+/// The part of the screen with the front window, menus over it included, without Raya's own window.
+pub fn picture() -> Result<Picture> {
+    if !can_see() {
+        bail!("Raya isn't allowed to see the screen yet: System Settings → Privacy & Security → Screen Recording.");
+    }
+    // Part of macOS since 14.
+    if AnyClass::get(c"SCScreenshotManager").is_none() {
+        bail!("Seeing the screen needs macOS 14 or newer.");
+    }
+    let area = front_window().context("No window is open.")?.area;
+    let content = handed::<SCShareableContent>(|block| {
+        // SAFETY: the block takes what the system gives and may be called on any thread.
+        unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, true, block) }
+    })?;
+    // SAFETY: reads properties and makes objects as the documentation says; everything lives until the picture is there.
+    unsafe {
+        let (x, y) = area.middle();
+        let displays = content.displays();
+        let is_there = |d: &Retained<SCDisplay>| {
+            let f = d.frame();
+            x >= f.origin.x && y >= f.origin.y && x < f.origin.x + f.size.width && y < f.origin.y + f.size.height
+        };
+        let display = displays.iter().find(is_there).context("The window can't be seen.")?;
+        let frame = display.frame();
+        // A window can stand partly outside.
+        let left = area.x.max(frame.origin.x);
+        let top = area.y.max(frame.origin.y);
+        let right = (area.x + area.w).min(frame.origin.x + frame.size.width);
+        let bottom = (area.y + area.h).min(frame.origin.y + frame.size.height);
+        let area = Rect { x: left, y: top, w: right - left, h: bottom - top };
+        let own = std::process::id() as i32;
+        let own: Vec<_> = content.applications().iter().filter(|a| a.processID() == own).collect();
+        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::from_retained_slice(&own),
+            &NSArray::new(),
+        );
+        let setup = SCStreamConfiguration::new();
+        setup.setSourceRect(CGRect::new(CGPoint::new(left - frame.origin.x, top - frame.origin.y), CGSize::new(area.w, area.h)));
+        // The graphics card makes it small already.
+        let width = area.w.min(WIDTH as f64).max(1.0);
+        setup.setWidth(width as usize);
+        setup.setHeight((area.h * width / area.w).max(1.0) as usize);
+        setup.setShowsCursor(false);
+        let image = handed::<CGImage>(|block| {
+            SCScreenshotManager::captureImageWithFilter_configuration_completionHandler(&filter, &setup, Some(block))
+        })?;
+        let data = CGDataProvider::data(CGImage::data_provider(Some(&image)).as_deref()).context("The window can't be seen.")?;
+        let (width, height, row) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)), CGImage::bytes_per_row(Some(&image)));
+        Picture::new(data.as_bytes_unchecked(), width, height, row, area)
+    }
 }
 
 fn attribute(element: &Element, name: &'static str) -> Option<CFType> {
     let mut value = null();
     // SAFETY: on success the value is handed over to us.
     unsafe {
-        let status = AXUIElementCopyAttributeValue(element.as_CFTypeRef(), CFString::from_static_string(name).as_concrete_TypeRef(), &mut value);
+        let status =
+            AXUIElementCopyAttributeValue(element.as_CFTypeRef(), CFString::from_static_string(name).as_concrete_TypeRef(), &mut value);
         (status == 0 && !value.is_null()).then(|| CFType::wrap_under_create_rule(value))
     }
 }
 
 /// Asked for all at once: each question goes to the other app and back.
 const ASKED: &[&str] = &[
-    "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXFocused", "AXPlaceholderValue", "AXHelp", "AXChildren", "AXVisibleRows",
+    "AXRole",
+    "AXSubrole",
+    "AXTitle",
+    "AXDescription",
+    "AXValue",
+    "AXPosition",
+    "AXSize",
+    "AXPlaceholderValue",
+    "AXHelp",
+    "AXChildren",
+    "AXVisibleRows",
 ];
 
 struct Node(Vec<CFType>);
@@ -197,7 +359,9 @@ impl Node {
         let mut values = null();
         // SAFETY: on success the list is handed over to us.
         let values = unsafe {
-            if AXUIElementCopyMultipleAttributeValues(element.as_CFTypeRef(), names.as_concrete_TypeRef(), 0, &mut values) != 0 || values.is_null() {
+            if AXUIElementCopyMultipleAttributeValues(element.as_CFTypeRef(), names.as_concrete_TypeRef(), 0, &mut values) != 0
+                || values.is_null()
+            {
                 return None;
             }
             CFArray::<CFType>::wrap_under_create_rule(values)
@@ -209,7 +373,10 @@ impl Node {
         self.0[at].downcast::<CFString>().map(|s| s.to_string().trim().to_string()).unwrap_or_default()
     }
     fn number(&self, at: usize) -> Option<f64> {
-        self.0[at].downcast::<CFNumber>().and_then(|n| n.to_f64()).or_else(|| self.0[at].downcast::<CFBoolean>().map(|b| f64::from(u8::from(bool::from(b)))))
+        self.0[at]
+            .downcast::<CFNumber>()
+            .and_then(|n| n.to_f64())
+            .or_else(|| self.0[at].downcast::<CFBoolean>().map(|b| f64::from(u8::from(bool::from(b)))))
     }
     fn pair(&self, at: usize, kind: u32) -> Option<Pair> {
         let mut pair = Pair::default();
@@ -223,7 +390,7 @@ impl Node {
     }
     fn children(&self) -> Vec<Element> {
         // A long list gives only the rows one sees.
-        elements(&self.0[11]).filter(|rows| !rows.is_empty()).or_else(|| elements(&self.0[10])).unwrap_or_default()
+        elements(&self.0[10]).filter(|rows| !rows.is_empty()).or_else(|| elements(&self.0[9])).unwrap_or_default()
     }
 }
 
@@ -242,6 +409,11 @@ struct Reader {
     end: Instant,
     left: usize,
     items: Vec<Item>,
+    /// What the keyboard goes to. Rows of a list each say that it's them.
+    focus: Option<Element>,
+    /// Web pages, and whether one of them has nothing in it.
+    pages: usize,
+    is_empty: bool,
 }
 
 impl Reader {
@@ -258,6 +430,7 @@ impl Reader {
             x >= w.x && y >= w.y && x <= w.x + w.w && y <= w.y + w.h
         };
         let kind = match role.as_str() {
+            "AXButton" if matches!(subrole.as_str(), "AXSwitch" | "AXToggle") => Some(Role::Checkbox),
             "AXButton" | "AXPopUpButton" | "AXMenuButton" | "AXDisclosureTriangle" => Some(Role::Button),
             "AXRadioButton" if subrole == "AXTabButton" => Some(Role::Tab),
             "AXRadioButton" | "AXCheckBox" | "AXSwitch" => Some(Role::Checkbox),
@@ -270,6 +443,10 @@ impl Reader {
             "AXImage" | "AXSlider" | "AXIncrementor" => Some(Role::Other),
             _ => None,
         };
+        if role == "AXWebArea" {
+            self.pages += 1;
+            self.is_empty |= node.children().is_empty();
+        }
         let value = node.text(4);
         let first = |all: &[usize]| all.iter().map(|at| node.text(*at)).find(|t| !t.is_empty()).unwrap_or_default();
         let start = self.items.len();
@@ -284,20 +461,27 @@ impl Reader {
         let mut item = Item {
             role: kind,
             name: match kind {
-                Role::Field => first(&[2, 3, 8, 9]),
+                Role::Field => first(&[2, 3, 7, 8]),
                 Role::Text => value.clone(),
                 _ => first(&[2, 3]),
             },
             value: match kind {
                 _ if is_secret => String::new(),
                 Role::Field => value,
-                Role::Checkbox => if node.number(4).unwrap_or_default() > 0.0 { "on".into() } else { "off".into() },
+                Role::Checkbox => {
+                    if node.number(4).unwrap_or_default() > 0.0 {
+                        "on".into()
+                    } else {
+                        "off".into()
+                    }
+                }
+                Role::Button if role == "AXPopUpButton" => value.clone(),
                 Role::Other => node.number(4).map(|n| format!("{n:.1}")).unwrap_or_default(),
                 _ => String::new(),
             },
             rect,
             is_secret,
-            is_focused: node.number(7) == Some(1.0),
+            is_focused: self.focus.as_ref() == Some(element),
         };
         // A button or a row is what's written on it. If there is something to press inside, that counts, not the row.
         let inside = &self.items[start..];
@@ -313,7 +497,11 @@ impl Reader {
             }
         }
         if item.name.is_empty() && kind == Role::Button {
-            item.name = first(&[9]);
+            item.name = first(&[8]);
+            // A list to choose from is called by what's chosen.
+            if item.name.is_empty() {
+                item.name = std::mem::take(&mut item.value);
+            }
         }
         // Nameless pictures and texts tell nothing. A field without a name is still one to write into.
         if !item.name.is_empty() || matches!(kind, Role::Field | Role::Checkbox) {
@@ -327,26 +515,151 @@ pub fn front() -> Result<Screen> {
     if !can_drive() {
         bail!("Raya isn't allowed to see and use windows yet: System Settings → Privacy & Security → Accessibility.");
     }
-    let (pid, name) = front_app().context("No window is open.")?;
+    let Front { pid, app: name, .. } = front_window().context("No window is open.")?;
+    read(pid, &name)
+}
+
+/// The front window of one program. Of its own windows a program may read everything without being allowed to.
+#[doc(hidden)]
+pub fn read(pid: i32, name: &str) -> Result<Screen> {
     // SAFETY: the element is handed over to us and lives until the end.
     let app = unsafe {
         let app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, 1.0);
-        // Apps made of web pages build this only when asked to.
-        AXUIElementSetAttributeValue(app, CFString::from_static_string("AXManualAccessibility").as_concrete_TypeRef(), CFBoolean::true_value().as_CFTypeRef());
         CFType::wrap_under_create_rule(app)
     };
-    let window = ["AXFocusedWindow", "AXMainWindow"].iter().find_map(|w| attribute(&app, w));
-    let window = window.or_else(|| elements(&attribute(&app, "AXWindows")?)?.into_iter().next());
-    let Some(window) = window else { return Ok(Screen { app: name, ..Default::default() }) };
+    // Apps made of web pages build this only when asked to: those of Electron by this, Chrome and Firefox by being asked for a role.
+    switch_on(&app, "AXManualAccessibility");
+    attribute(&app, "AXRole");
+    let (mut screen, mut has_page) = read_window(&app, name)?;
+    if has_page || !is_first_look(&pid.to_string()) {
+        return Ok(screen);
+    }
+    // Then it takes a moment. Chrome may want to be asked more plainly, and lets two seconds pass before it begins.
+    for turn in 0..20 {
+        thread::sleep(Duration::from_millis(250));
+        (screen, has_page) = read_window(&app, name)?;
+        if has_page {
+            break;
+        }
+        if turn == 3 {
+            switch_on(&app, "AXEnhancedUserInterface");
+        }
+    }
+    Ok(screen)
+}
+
+fn switch_on(app: &Element, name: &'static str) {
+    // SAFETY: all three live until the end of the call.
+    unsafe {
+        let yes = CFBoolean::true_value();
+        AXUIElementSetAttributeValue(app.as_CFTypeRef(), CFString::from_static_string(name).as_concrete_TypeRef(), yes.as_CFTypeRef());
+    }
+}
+
+/// And whether everything is there that should be: a web page without anything in it hasn't been built yet.
+fn read_window(app: &Element, name: &str) -> Result<(Screen, bool)> {
+    let window = ["AXFocusedWindow", "AXMainWindow"].iter().find_map(|w| attribute(app, w));
+    let window = window.or_else(|| elements(&attribute(app, "AXWindows")?)?.into_iter().next());
+    let Some(window) = window else { return Ok((Screen { app: name.into(), ..Default::default() }, true)) };
     let names = CFArray::from_CFTypes(&ASKED.iter().map(|a| CFString::from_static_string(a)).collect::<Vec<_>>());
     let node = Node::read(&window, &names).context("The window can't be read.")?;
     let end = Instant::now() + Duration::from_millis(1_500);
-    let mut reader = Reader { names, window: node.rect().unwrap_or_default(), end, left: 4_000, items: vec![] };
+    let mut reader = Reader {
+        names,
+        window: node.rect().unwrap_or_default(),
+        end,
+        left: 4_000,
+        items: vec![],
+        focus: attribute(app, "AXFocusedUIElement"),
+        pages: 0,
+        is_empty: false,
+    };
     for child in node.children() {
         reader.walk(&child, 0);
     }
-    Ok(Screen { app: name, title: node.text(2), items: reader.items })
+    let is_browser = ["chrom", "firefox", "zen", "edge", "brave", "opera", "vivaldi", "arc", "helium"]
+        .iter()
+        .any(|b| name.to_lowercase().starts_with(b));
+    let has_page = !reader.is_empty && (reader.pages > 0 || !is_browser);
+    Ok((Screen { app: name.into(), title: node.text(2), items: reader.items }, has_page))
+}
+
+/// The key that gives this letter while Cmd is held: a Russian layout gives the English ones then, and a French one has them
+/// in other places.
+pub(crate) fn key_of(letter: char) -> Option<u32> {
+    let letter = letter.to_ascii_lowercase();
+    let there = with_layout(move |layout| (0..51).find(|key| letter_of(layout, *key) == Some(letter))).flatten();
+    // Where they are on an English keyboard.
+    let usual = || "asdfhgzxcv\u{0}bqweryt123465=97-80]ou[ip\u{0}lj'k;\\,/nm.".chars().position(|l| l == letter).map(|key| key as u16);
+    there.or_else(usual).map(u32::from)
+}
+
+/// The system wants to be asked about layouts on the main thread, once that one shows windows.
+fn with_layout<T: Send + 'static>(ask: impl FnOnce(&[u8]) -> T + Send + 'static) -> Option<T> {
+    let ask = move || {
+        // SAFETY: the source is ours until the end; its data belongs to it and is only read.
+        unsafe {
+            let source = TISCopyCurrentKeyboardLayoutInputSource();
+            if source.is_null() {
+                return None;
+            }
+            let source = CFType::wrap_under_create_rule(source);
+            let data = TISGetInputSourceProperty(source.as_CFTypeRef(), kTISPropertyUnicodeKeyLayoutData);
+            (!data.is_null()).then(|| ask(CFData::wrap_under_get_rule(data.cast()).bytes()))
+        }
+    };
+    if MainThreadMarker::new().is_some() {
+        return ask();
+    }
+    let (tell, wait) = mpsc::channel();
+    DispatchQueue::main().exec_async(move || drop(tell.send(ask())));
+    // From the command line there is nobody on the main thread to answer.
+    wait.recv_timeout(Duration::from_millis(300)).ok().flatten()
+}
+
+/// What a key gives while Cmd is held.
+fn letter_of(layout: &[u8], key: u16) -> Option<char> {
+    const DOWN: u16 = 0;
+    const CMD: u32 = 1;
+    const NO_ACCENTS: u32 = 1;
+    let (mut accent, mut length, mut letters) = (0, 0, [0u16; 4]);
+    // SAFETY: the layout comes from the system, and there's room for as many letters as is said.
+    let status = unsafe {
+        UCKeyTranslate(
+            layout.as_ptr().cast(),
+            key,
+            DOWN,
+            CMD,
+            LMGetKbdType().into(),
+            NO_ACCENTS,
+            &mut accent,
+            4,
+            &mut length,
+            letters.as_mut_ptr(),
+        )
+    };
+    (status == 0 && length == 1).then(|| char::from_u32(letters[0].into()))?
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
+    fn TISCopyCurrentKeyboardLayoutInputSource() -> CFTypeRef;
+    fn TISGetInputSourceProperty(source: CFTypeRef, key: CFStringRef) -> *const c_void;
+    fn LMGetKbdType() -> u8;
+    fn UCKeyTranslate(
+        layout: *const c_void,
+        key: u16,
+        action: u16,
+        modifiers: u32,
+        keyboard: u32,
+        options: u32,
+        dead: *mut u32,
+        most: usize,
+        length: *mut usize,
+        letters: *mut u16,
+    ) -> i32;
 }
 
 #[cfg(test)]
@@ -361,6 +674,35 @@ mod tests {
         }
         assert!(open("No Such App").is_err() && close("No Such App").is_err());
         assert!(browser().is_some_and(|b| b.exists()));
+    }
+
+    /// A layout that the system has, whether the user chose it or not.
+    fn layout(id: &str) -> Vec<u8> {
+        unsafe extern "C" {
+            static kTISPropertyInputSourceID: CFStringRef;
+            fn TISCreateInputSourceList(wanted: CFDictionaryRef, all: u8) -> CFArrayRef;
+        }
+        // SAFETY: as above; the list isn't empty, or this would end here.
+        unsafe {
+            let wanted = CFDictionary::from_CFType_pairs(&[(CFString::wrap_under_get_rule(kTISPropertyInputSourceID), CFString::new(id))]);
+            let list: CFArray<CFType> = CFArray::wrap_under_create_rule(TISCreateInputSourceList(wanted.as_concrete_TypeRef(), 1));
+            let data = TISGetInputSourceProperty(list.get(0).unwrap().as_CFTypeRef(), kTISPropertyUnicodeKeyLayoutData);
+            CFData::wrap_under_get_rule(data.cast()).bytes().to_vec()
+        }
+    }
+
+    #[test]
+    fn shortcuts_work_in_any_layout() {
+        let key = |layout: &[u8], letter| (0..51).find(|key| letter_of(layout, *key) == Some(letter));
+        for id in ["com.apple.keylayout.US", "com.apple.keylayout.Russian"] {
+            let layout = layout(id);
+            assert_eq!([key(&layout, 'a'), key(&layout, 't'), key(&layout, 'w')], [Some(0), Some(17), Some(13)], "{id}");
+        }
+        // Q and A have changed places there: taking one for the other would quit the app.
+        let french = layout("com.apple.keylayout.French");
+        assert_eq!([key(&french, 'a'), key(&french, 'q')], [Some(12), Some(0)]);
+        // Whatever this computer has.
+        assert!(key_of('t').is_some() && key_of('ж').is_none());
     }
 
     #[test]

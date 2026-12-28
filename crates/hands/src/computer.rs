@@ -3,7 +3,10 @@
 use crate::quiet;
 use anyhow::{Result, bail};
 use raya_core::budget::Means;
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
 use sysinfo::{MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
 
 /// Memory and battery right now.
@@ -20,31 +23,35 @@ pub fn means() -> Means {
     }
 }
 
+/// Whether this program is looked at for the first time: some pages are empty and stay so.
+pub(crate) fn is_first_look(program: &str) -> bool {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(vec![]);
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_first = !seen.iter().any(|s| s == program);
+    if is_first {
+        seen.push(program.into());
+    }
+    is_first
+}
+
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 /// Whether a program of this name is running.
 pub fn is_running(name: &str) -> bool {
     let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let kind = ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     system.processes().values().any(|p| {
+        // Firefox is started as `firefox` and calls itself `firefox-bin`.
+        let started = p.cmd().first().map(Path::new).and_then(Path::file_name);
+        if started.is_some_and(|s| s.eq_ignore_ascii_case(name)) {
+            return true;
+        }
         let process = p.name().to_string_lossy();
         // Windows calls it `notepad.exe`, Linux cuts names at fifteen letters.
         let process = process.strip_suffix(".exe").unwrap_or(&process);
-        process.eq_ignore_ascii_case(name) || cfg!(target_os = "linux") && process.len() == 15 && name.to_lowercase().starts_with(&process.to_lowercase())
+        process.eq_ignore_ascii_case(name)
+            || cfg!(target_os = "linux") && process.len() == 15 && name.to_lowercase().starts_with(&process.to_lowercase())
     })
-}
-
-/// Ends programs started from `folder` that were left behind when the one that started them crashed.
-pub fn end_orphans(folder: &Path) {
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
-    let own = std::env::current_exe().ok();
-    for process in system.processes().values().filter(|p| p.exe().is_some_and(|e| e.starts_with(folder))) {
-        let parent = process.parent().and_then(|id| system.process(id)).and_then(|p| p.exe());
-        // Another Raya may be at work, from the command line for one.
-        if parent.is_none() || parent.and_then(Path::file_name) != own.as_deref().and_then(Path::file_name) {
-            process.kill();
-        }
-    }
 }
 
 /// In the user's own browser.

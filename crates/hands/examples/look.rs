@@ -13,7 +13,15 @@ fn main() -> anyhow::Result<()> {
     let took = start.elapsed();
     if let Ok(screen) = &screen {
         // Another window may have come to the front: not ours to print.
-        if screen.app == app { println!("{}", screen.describe()) } else { println!("{} is in front instead", screen.app) }
+        if screen.app == app {
+            println!("{}", screen.describe());
+            // Where clicks would go, to compare with what is seen.
+            for item in screen.items.iter().take(5) {
+                println!("{:?} is at {:?}", item.name, item.rect.middle());
+            }
+        } else {
+            println!("{} is in front instead", screen.app)
+        }
         println!("{} items in {took:?}", screen.items.len());
     }
     if !was_open {

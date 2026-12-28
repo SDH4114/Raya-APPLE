@@ -2,7 +2,7 @@ name: Deploy Raya website to GitHub Pages
 
 on:
   push:
-    branches: [prime]
+    branches: [main]
     paths:
       - "website/**"
       - ".github/workflows/pages.yml"

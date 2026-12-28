@@ -12,7 +12,8 @@ static KEYS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is right")
 });
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(password|passwd|api[ _-]?key|secret|access[ _-]?token|пароль|секрет)(\s*(?:[:=]|is|это)\s*)("[^"\n]+"|\S+)"#).expect("the pattern is right")
+    Regex::new(r#"(?i)\b(password|passwd|api[ _-]?key|secret|access[ _-]?token|пароль|секрет)(\s*(?:[:=]|is|это)\s*)("[^"\n]+"|\S+)"#)
+        .expect("the pattern is right")
 });
 static CODES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b((?:one[- ]time|verification|security|confirmation|login)\s+code|otp|код(?:\s+(?:подтверждения|из смс|для входа|безопасности))?)(\D{1,12})(\d{4,8})\b")
@@ -38,7 +39,7 @@ pub fn has_secret(text: &str) -> bool {
 fn is_card(text: &str) -> bool {
     let digits: Vec<u32> = text.chars().filter_map(|c| c.to_digit(10)).collect();
     let sum: u32 = digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { d * 2 / 10 + d * 2 % 10 } else { *d }).sum();
-    (13..=19).contains(&digits.len()) && sum % 10 == 0 && digits.iter().any(|d| *d != 0)
+    (13..=19).contains(&digits.len()) && sum.is_multiple_of(10) && digits.iter().any(|d| *d != 0)
 }
 
 #[cfg(test)]
@@ -59,7 +60,8 @@ mod tests {
 
     #[test]
     fn ordinary_text_stays() {
-        for text in ["Звонить +994 50 123 45 67", "order 1234567890123", "в 19:30", "the secret garden", "код 5 этажа", "skeleton"] {
+        for text in ["Звонить +994 50 123 45 67", "order 1234567890123", "в 19:30", "the secret garden", "код 5 этажа", "skeleton"]
+        {
             assert_eq!(redact(text), text);
         }
     }

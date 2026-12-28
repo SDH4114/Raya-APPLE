@@ -11,6 +11,7 @@ use std::{
 
 pub struct Wanted<'a> {
     pub url: &'a str,
+    /// Empty where nobody gives one: small files of models that the user chose. Those have only their length to go by.
     pub sha256: &'a str,
     pub bytes: u64,
 }
@@ -60,7 +61,7 @@ pub fn fetch(wanted: &Wanted, to: &Path, on_progress: &mut dyn FnMut(u64) -> boo
             bail!("The connection broke off. The download goes on from here next time.");
         }
     }
-    if checksum(&part)? != wanted.sha256 {
+    if !wanted.sha256.is_empty() && checksum(&part)? != wanted.sha256 {
         // Emptied, so that the next time starts anew.
         File::create(&part)?;
         bail!("The file arrived damaged.");
@@ -110,7 +111,11 @@ mod tests {
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::write(folder.path().join("a/file.gguf.part"), "hello ").unwrap();
         let (url, mut seen) = (server(1), vec![]);
-        fetch(&Wanted { url: &url, sha256: HELLO, bytes: 11 }, &to, &mut |n| { seen.push(n); true }).unwrap();
+        fetch(&Wanted { url: &url, sha256: HELLO, bytes: 11 }, &to, &mut |n| {
+            seen.push(n);
+            true
+        })
+        .unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "hello world");
         assert_eq!(seen, [11]);
     }

@@ -15,7 +15,7 @@ fn main() -> anyhow::Result<()> {
     for file in &arguments[2..] {
         let bytes = std::fs::read(file)?;
         let at = bytes.windows(4).position(|w| w == b"data").expect("a WAV file") + 8;
-        let samples: Vec<f32> = bytes[at..].chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0).collect();
+        let samples: Vec<f32> = bytes[at..].as_chunks().0.iter().map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0).collect();
         let before = Instant::now();
         let text = ears.hear(&samples, &languages)?;
         println!("{:.1}s of sound in {:?}: {text}", samples.len() as f64 / RATE as f64, before.elapsed());

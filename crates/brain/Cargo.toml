@@ -20,5 +20,8 @@ ureq = { version = "3", features = ["json"] }
 # On Apple silicon the processor's own instructions for it come only with this.
 sha2 = { version = "0.10", features = ["asm"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 tempfile.workspace = true

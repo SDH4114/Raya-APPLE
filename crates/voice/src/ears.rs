@@ -37,7 +37,9 @@ pub const MODELS: &[Model] = &[
         url: "https://huggingface.co/handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf/resolve/900498822f139362454a97a487a9e9778ca57b01/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
         sha256: "787de12c943d14c947376447260da75272e92a1ff3eb981203b3985fb82379b6",
         bytes: 465_101_952,
-        languages: &["ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az", "tg", "de", "it", "nl", "pl", "pt", "tt"],
+        languages: &[
+            "ru", "en", "kk", "ky", "uz", "be", "fr", "es", "ba", "ka", "hy", "ro", "tk", "az", "tg", "de", "it", "nl", "pl", "pt", "tt",
+        ],
     },
     // For all other languages.
     Model {
@@ -48,6 +50,29 @@ pub const MODELS: &[Model] = &[
         sha256: "c6e172d0074f0fa9440b88247854b50643cd4bb58b8515c797bbed16d858c7df",
         bytes: 536_069_696,
         languages: &[],
+    },
+    // After the one for every language: these are only taken when the user chooses them.
+    // Next to nothing to compute. Now and then it leaves out her name.
+    Model {
+        id: "light",
+        name: "GigaAM v4",
+        file: "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        url: "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        sha256: "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29",
+        bytes: 255_076_352,
+        languages: &["ru", "en"],
+    },
+    Model {
+        id: "parakeet",
+        name: "Parakeet TDT v3",
+        file: "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        sha256: "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181",
+        bytes: 485_425_504,
+        languages: &[
+            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk",
+            "sl", "es", "sv", "uk",
+        ],
     },
 ];
 
@@ -168,7 +193,7 @@ pub fn serve(model: &Path, input: impl Read, mut output: impl Write) -> Result<(
         }
         let mut bytes = vec![0; question.count * 4];
         input.read_exact(&mut bytes)?;
-        let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples: Vec<f32> = bytes.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let result = match &mut listener {
             Ok(listener) => listener.hear(&samples, &question.languages),
             Err(error) => Err(anyhow!("The speech model can't be loaded: {error}")),
@@ -223,7 +248,9 @@ impl Listener {
         let run = cpp::RunOptions { language, timestamps: cpp::TimestampKind::None, ..Default::default() };
         self.session.run(clip, &run).or_else(|error| match error {
             // It began to repeat itself. What it had by then is better than nothing.
-            cpp::Error::OutputTruncated { partial: Some(found), .. } | cpp::Error::OutputRepetition { partial: Some(found), .. } => Ok(*found),
+            cpp::Error::OutputTruncated { partial: Some(found), .. } | cpp::Error::OutputRepetition { partial: Some(found), .. } => {
+                Ok(*found)
+            }
             other => Err(other.into()),
         })
     }
@@ -236,10 +263,19 @@ fn sureness(found: &cpp::Transcript) -> f32 {
 
 /// Whisper learned from subtitles, and in noise it hears what stands at their end.
 fn tidy(text: &str) -> String {
-    const MADE_UP: &[&str] = &["продолжение следует", "субтитры", "спасибо за просмотр", "thanks for watching", "thank you for watching", "subtitles by", "редактор субтитров"];
+    const MADE_UP: &[&str] = &[
+        "продолжение следует",
+        "субтитры",
+        "спасибо за просмотр",
+        "thanks for watching",
+        "thank you for watching",
+        "subtitles by",
+        "редактор субтитров",
+    ];
     let text = text.trim();
     let plain = text.to_lowercase();
-    let is_made_up = plain.chars().count() < 80 && MADE_UP.iter().any(|m| plain.trim_start_matches(|c: char| !c.is_alphanumeric()).starts_with(m));
+    let is_made_up =
+        plain.chars().count() < 80 && MADE_UP.iter().any(|m| plain.trim_start_matches(|c: char| !c.is_alphanumeric()).starts_with(m));
     // "[music]", "(applause)"
     let is_note = text.starts_with(['[', '(', '*', '♪']) && text.ends_with([']', ')', '*', '♪', '.']);
     if is_made_up || is_note { String::new() } else { text.into() }
@@ -289,7 +325,8 @@ mod tests {
 
     #[test]
     fn what_whisper_makes_up() {
-        for made_up in ["Продолжение следует...", " Субтитры сделал DimaTorzok", "[музыка]", "(applause)", "Thanks for watching!"] {
+        for made_up in ["Продолжение следует...", " Субтитры сделал DimaTorzok", "[музыка]", "(applause)", "Thanks for watching!"]
+        {
             assert_eq!(tidy(made_up), "", "{made_up}");
         }
         for said in ["Открой Сафари.", "Найди субтитры к фильму"] {
@@ -300,6 +337,9 @@ mod tests {
     #[test]
     fn which_model() {
         let id = |id: &str, languages: &[&str]| model(id, &languages.iter().map(|l| l.to_string()).collect::<Vec<_>>()).id;
-        assert_eq!((id("", &[]), id("", &["ru", "en"]), id("", &["ja", "en"]), id("whisper", &["ru"])), ("gigaam", "gigaam", "whisper", "whisper"));
+        assert_eq!(
+            (id("", &[]), id("", &["ru", "en"]), id("", &["ja", "en"]), id("whisper", &["ru"])),
+            ("gigaam", "gigaam", "whisper", "whisper")
+        );
     }
 }

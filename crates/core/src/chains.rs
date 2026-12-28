@@ -2,7 +2,7 @@
 
 use crate::{
     files,
-    screen::{Role, Screen},
+    screen::{Item, Role, Screen},
     steps::{Click, Step},
     words::{as_written, request},
 };
@@ -17,12 +17,29 @@ const MOST: usize = 300;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum Learned {
-    Click { target: Target, how: Click },
-    Type { target: Option<Target>, text: String },
-    Press { keys: String },
-    Scroll { is_down: bool },
-    Open { what: String },
-    Wait { ms: u64 },
+    Click {
+        target: Target,
+        how: Click,
+    },
+    Type {
+        target: Option<Target>,
+        app: String,
+        text: String,
+    },
+    /// In the app that was in front then: in another one the same keys could do anything.
+    Press {
+        app: String,
+        keys: String,
+    },
+    Scroll {
+        is_down: bool,
+    },
+    Open {
+        what: String,
+    },
+    Wait {
+        ms: u64,
+    },
 }
 
 /// A thing in a window, by what it is and what it's called. `nth` tells apart those that are called the same.
@@ -37,12 +54,16 @@ pub struct Target {
 impl Target {
     fn of(screen: &Screen, n: usize) -> Option<Self> {
         let item = screen.item(n)?;
-        // Without a name it can't be told from its neighbours.
-        if item.name.trim().is_empty() {
+        // Without a name it can't be told from its neighbours, unless it's the only field, as the page of an editor is.
+        if item.name.trim().is_empty() && !Self::is_only_field(screen, item) {
             return None;
         }
         let nth = screen.items[..n - 1].iter().filter(|i| i.role == item.role && i.name == item.name).count();
         Some(Self { app: screen.app.clone(), role: item.role, name: item.name.clone(), nth })
+    }
+
+    fn is_only_field(screen: &Screen, item: &Item) -> bool {
+        item.role == Role::Field && screen.items.iter().filter(|i| i.role == Role::Field && i.name.trim().is_empty()).count() == 1
     }
 
     /// Its number in the window as it is now.
@@ -50,19 +71,21 @@ impl Target {
         if screen.app != self.app {
             return None;
         }
-        let same = screen.items.iter().enumerate().filter(|(_, i)| i.role == self.role && i.name == self.name);
-        same.map(|(at, _)| at + 1).nth(self.nth)
+        let mut same = screen.items.iter().enumerate().filter(|(_, i)| i.role == self.role && i.name == self.name);
+        let (at, item) = same.nth(self.nth)?;
+        (!item.name.trim().is_empty() || Self::is_only_field(screen, item)).then_some(at + 1)
     }
 }
 
 impl Learned {
     /// The step for the window as it is now; `None` when what it needs isn't there.
     pub fn step(&self, screen: &Screen) -> Option<Step> {
+        let own = |app: &str| (app == screen.app).then_some(());
         Some(match self {
             Learned::Click { target, how } => Step::Click { item: target.find(screen)?, how: *how },
-            Learned::Type { target: Some(target), text } => Step::Type { item: Some(target.find(screen)?), text: text.clone() },
-            Learned::Type { target: None, text } => Step::Type { item: None, text: text.clone() },
-            Learned::Press { keys } => Step::Press { keys: keys.clone() },
+            Learned::Type { target: Some(target), text, .. } => Step::Type { item: Some(target.find(screen)?), text: text.clone() },
+            Learned::Type { target: None, app, text } => own(app).map(|()| Step::Type { item: None, text: text.clone() })?,
+            Learned::Press { app, keys } => own(app).map(|()| Step::Press { keys: keys.clone() })?,
             Learned::Scroll { is_down } => Step::Scroll { is_down: *is_down },
             Learned::Open { what } => Step::Open { what: what.clone() },
             Learned::Wait { ms } => Step::Wait { ms: *ms },
@@ -89,15 +112,20 @@ pub struct Recorder {
 impl Recorder {
     /// To be called for each step that worked, with the window it was chosen from.
     pub fn add(&mut self, step: &Step, screen: &Screen) {
+        let app = screen.app.clone();
         let learned = match step {
+            // Windows move, and what was there is another thing next time.
+            Step::Point { .. } => None,
             Step::Click { item, how } => Target::of(screen, *item).map(|target| Learned::Click { target, how: *how }),
-            Step::Type { item: Some(n), text } => Target::of(screen, *n).map(|target| Learned::Type { target: Some(target), text: text.clone() }),
-            Step::Type { item: None, text } => Some(Learned::Type { target: None, text: text.clone() }),
-            Step::Press { keys } => Some(Learned::Press { keys: keys.clone() }),
+            Step::Type { item: Some(n), text } => {
+                Target::of(screen, *n).map(|target| Learned::Type { target: Some(target), app, text: text.clone() })
+            }
+            Step::Type { item: None, text } => Some(Learned::Type { target: None, app, text: text.clone() }),
+            Step::Press { keys } => Some(Learned::Press { app, keys: keys.clone() }),
             Step::Scroll { is_down } => Some(Learned::Scroll { is_down: *is_down }),
             Step::Open { what } => Some(Learned::Open { what: what.clone() }),
             Step::Wait { ms } => Some(Learned::Wait { ms: *ms }),
-            Step::Say { .. } | Step::Done { .. } => return,
+            Step::Look | Step::Say { .. } | Step::Done { .. } | Step::Fail { .. } => return,
         };
         match learned {
             Some(learned) => self.steps.push(learned),
@@ -220,7 +248,7 @@ impl Chains {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen::{Item, Rect};
+    use crate::screen::Rect;
 
     fn screen(app: &str, names: &[&str]) -> Screen {
         let item = |name: &&str| Item {
@@ -260,7 +288,7 @@ mod tests {
         let chains = Chains::load(folder.path()).unwrap();
         let (chain, steps) = chains.find("Запиши в заметки позвонить Анне!").unwrap();
         assert_eq!(chain.phrase, "запиши в заметки {}");
-        assert_eq!(steps[1], Learned::Type { target: None, text: "позвонить Анне".into() });
+        assert_eq!(steps[1], Learned::Type { target: None, app: "Notes".into(), text: "позвонить Анне".into() });
         assert_eq!(chain.done, "", "the old answer was about milk");
         assert!(chains.find("запиши в заметки").is_none());
         assert!(chains.find("запиши в календарь встречу").is_none());
@@ -281,7 +309,12 @@ mod tests {
     fn the_exact_phrase_wins_and_the_unused_go_first() {
         let folder = tempfile::tempdir().unwrap();
         let mut chains = Chains::load(folder.path()).unwrap();
-        let chain = |phrase: &str| Chain { phrase: phrase.into(), steps: vec![Learned::Press { keys: phrase.into() }], done: String::new(), used: 0 };
+        let chain = |phrase: &str| Chain {
+            phrase: phrase.into(),
+            steps: vec![Learned::Press { app: String::new(), keys: phrase.into() }],
+            done: String::new(),
+            used: 0,
+        };
         chains.learn(chain("найди {}")).unwrap();
         chains.learn(chain("найди музыку")).unwrap();
         assert_eq!(chains.find("найди музыку").unwrap().0.phrase, "найди музыку");
@@ -290,5 +323,37 @@ mod tests {
         chains.learn(chain("последняя")).unwrap();
         assert_eq!(chains.all().len(), MOST);
         assert_eq!(chains.find("найди музыку").unwrap().0.phrase, "найди {}");
+    }
+
+    #[test]
+    fn a_page_to_write_on_needs_no_name() {
+        let field = Item { role: Role::Field, name: String::new(), ..screen("Editor", &["x"]).items[0].clone() };
+        let mut window = screen("Editor", &["File", "Edit"]);
+        window.items.push(field.clone());
+        let step = Step::Type { item: Some(3), text: "hello".into() };
+        let mut recorder = Recorder::default();
+        recorder.add(&step, &window);
+        let chain = recorder.finish("write hello", "").unwrap();
+        window.items.remove(0);
+        assert_eq!(chain.steps[0].step(&window), Some(Step::Type { item: Some(2), text: "{}".into() }));
+        // With two of them nobody knows which.
+        window.items.push(field);
+        assert_eq!(chain.steps[0].step(&window), None);
+        let mut recorder = Recorder::default();
+        recorder.add(&Step::Type { item: Some(2), text: "hello".into() }, &window);
+        assert!(recorder.finish("write hello", "").is_none());
+    }
+
+    #[test]
+    fn keys_go_only_to_the_app_they_were_learned_in() {
+        let notes = screen("Notes", &["x"]);
+        let mut recorder = Recorder::default();
+        recorder.add(&Step::Press { keys: "cmd+n".into() }, &notes);
+        recorder.add(&Step::Type { item: None, text: "hello".into() }, &notes);
+        let chain = recorder.finish("new note", "").unwrap();
+        for learned in &chain.steps {
+            assert!(learned.step(&notes).is_some());
+            assert_eq!(learned.step(&screen("Bank", &["x"])), None);
+        }
     }
 }

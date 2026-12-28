@@ -32,7 +32,7 @@ The static site is written to `website/out/`. Serve that directory as plain file
 
 The repository workflow at `.github/workflows/pages.yml` builds `website/` with the `/Raya-APPLE` base path and deploys `website/out/` through GitHub's official Pages actions.
 
-Before the first deployment, enable Pages once in **Settings → Pages → Build and deployment → Source → GitHub Actions**. GitHub does not allow the workflow's built-in `GITHUB_TOKEN` to create the Pages site because that operation requires repository administration permission. After Pages is enabled, pushes to `prime` deploy automatically.
+Before the first deployment, enable Pages once in **Settings → Pages → Build and deployment → Source → GitHub Actions**. GitHub does not allow the workflow's built-in `GITHUB_TOKEN` to create the Pages site because that operation requires repository administration permission. After Pages is enabled, pushes to `main` deploy automatically.
 
 The configuration uses:
 

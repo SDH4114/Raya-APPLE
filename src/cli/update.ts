@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUpdateCheckpoint, type BackupListItem } from "../backup/store.js";
 
-export const GITHUB_COMMIT_URL = "https://api.github.com/repos/SDH4114/Raya-APPLE/commits/prime";
+export const GITHUB_COMMIT_URL = "https://api.github.com/repos/SDH4114/Raya-APPLE/commits/main";
 export const GITHUB_RAW_URL = "https://raw.githubusercontent.com/SDH4114/Raya-APPLE";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;

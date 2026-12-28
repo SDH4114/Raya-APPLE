@@ -15,21 +15,139 @@ const SITES: &[(&[&str], &str)] = &[
 
 /// Words for the same thing on every system. The first that is installed counts.
 const APPS: &[(&[&str], &[&str])] = &[
-    (&["браузер", "browser"], &["browser"]),
-    (&["хром", "гугл хром", "chrome"], &["Google Chrome", "Chrome", "google-chrome", "Chromium"]),
+    (&["браузер", "browser", "navigateur", "navegador", "tarayıcı", "tarayıcıyı", "brauzer", "brauzeri"], &["browser"]),
+    (&["хром", "гугл хром", "chrome"], &["Google Chrome", "Chrome", "google-chrome", "Chromium", "Helium"]),
+    (&["хелиум", "гелиум", "helium"], &["Helium"]),
     (&["файрфокс", "фаерфокс", "firefox"], &["Firefox"]),
     (&["эдж", "edge"], &["Microsoft Edge"]),
-    (&["калькулятор", "calculator", "calc"], &["Calculator", "GNOME Calculator", "KCalc", "calc"]),
-    (&["заметки", "блокнот", "notes", "notepad"], &["Notes", "Notepad", "Text Editor", "KWrite", "notepad"]),
+    (
+        &[
+            "калькулятор",
+            "calculator",
+            "calc",
+            "rechner",
+            "taschenrechner",
+            "calculatrice",
+            "calculadora",
+            "calcolatrice",
+            "hesap makinesi",
+            "hesap makinesini",
+            "kalkulyator",
+            "kalkulyatoru",
+        ],
+        &["Calculator", "GNOME Calculator", "KCalc", "calc"],
+    ),
+    (
+        &["заметки", "блокнот", "notes", "notepad", "нотатки", "notizen", "notas", "note", "notlar", "notları", "qeydlər", "qeydləri"],
+        &["Notes", "Notepad", "Text Editor", "KWrite", "notepad"],
+    ),
+    (
+        &[
+            "текстовый редактор",
+            "text editor",
+            "texteditor",
+            "текстовий редактор",
+            "éditeur de texte",
+            "editor de texto",
+            "editor di testo",
+            "metin düzenleyici",
+            "metin düzenleyiciyi",
+            "mətn redaktoru",
+            "mətn redaktorunu",
+        ],
+        &["TextEdit", "Notepad", "Text Editor", "Mousepad", "Kate", "KWrite", "gedit"],
+    ),
     (&["терминал", "консоль", "terminal", "console"], &["Terminal", "Windows Terminal", "Konsole", "GNOME Terminal", "Console", "cmd"]),
-    (&["настройки", "параметры", "settings", "system settings"], &["System Settings", "Settings", "GNOME Settings", "ms-settings:"]),
-    (&["проводник", "файндер", "файлы", "finder", "explorer", "files", "file explorer"], &["Finder", "File Explorer", "Files", "Dolphin", "explorer"]),
-    (&["почта", "почту", "mail"], &["Mail", "Outlook", "Thunderbird"]),
-    (&["музыка", "музыку", "music"], &["Music", "Spotify", "Media Player", "Rhythmbox"]),
-    (&["календарь", "calendar"], &["Calendar", "GNOME Calendar"]),
-    (&["карты", "maps"], &["Maps"]),
-    (&["фото", "фотографии", "photos"], &["Photos"]),
-    (&["сообщения", "messages"], &["Messages"]),
+    (
+        &[
+            "настройки",
+            "параметры",
+            "settings",
+            "system settings",
+            "налаштування",
+            "einstellungen",
+            "réglages",
+            "paramètres",
+            "ajustes",
+            "configuración",
+            "configurações",
+            "definições",
+            "impostazioni",
+            "ayarlar",
+            "ayarları",
+            "parametrlər",
+            "parametrləri",
+        ],
+        &["System Settings", "Settings", "GNOME Settings", "ms-settings:"],
+    ),
+    (
+        &[
+            "проводник",
+            "файндер",
+            "файлы",
+            "finder",
+            "explorer",
+            "files",
+            "file explorer",
+            "файли",
+            "dateien",
+            "fichiers",
+            "archivos",
+            "arquivos",
+            "ficheiros",
+            "file",
+            "dosyalar",
+            "dosyaları",
+            "fayllar",
+            "faylları",
+        ],
+        &["Finder", "File Explorer", "Files", "Dolphin", "explorer"],
+    ),
+    (
+        &["почта", "почту", "почтовый клиент", "mail", "email", "пошта", "пошту", "correo", "posta", "poçt", "poçtu"],
+        &["Mail", "Outlook", "Thunderbird"],
+    ),
+    (
+        &["музыка", "музыку", "music", "музика", "музику", "musik", "musique", "música", "musica", "müzik", "müziği", "musiqi", "musiqini"],
+        &["Music", "Spotify", "Media Player", "Rhythmbox"],
+    ),
+    (
+        &[
+            "календарь",
+            "calendar",
+            "календар",
+            "kalender",
+            "calendrier",
+            "calendario",
+            "calendário",
+            "takvim",
+            "takvimi",
+            "təqvim",
+            "təqvimi",
+        ],
+        &["Calendar", "GNOME Calendar"],
+    ),
+    (&["карты", "maps", "карти", "karten", "plans", "mapas", "mappe", "haritalar", "haritaları", "xəritələr", "xəritələri"], &["Maps"]),
+    (
+        &[
+            "фото",
+            "фотографии",
+            "photos",
+            "фотографії",
+            "світлини",
+            "fotos",
+            "foto",
+            "fotoğraflar",
+            "fotoğrafları",
+            "şəkillər",
+            "şəkilləri",
+        ],
+        &["Photos"],
+    ),
+    (
+        &["сообщения", "messages", "повідомлення", "nachrichten", "mensajes", "mensagens", "messaggi", "mesajlar", "mesajları"],
+        &["Messages"],
+    ),
     (&["ворд", "word"], &["Microsoft Word", "Word", "LibreOffice Writer"]),
     (&["эксель", "excel"], &["Microsoft Excel", "Excel", "LibreOffice Calc"]),
     (&["вс код", "вскод", "вижуал студио код", "vs code", "vscode", "code"], &["Visual Studio Code"]),
@@ -38,7 +156,8 @@ const APPS: &[(&[&str], &[&str])] = &[
 ];
 
 pub fn site(said: &str) -> Option<&'static str> {
-    SITES.iter().find(|(names, _)| names.contains(&said)).map(|(_, address)| *address)
+    let said = said.to_lowercase();
+    SITES.iter().find(|(names, _)| names.contains(&said.as_str())).map(|(_, address)| *address)
 }
 
 /// `example.com` as someone would say or type it.
@@ -88,14 +207,43 @@ pub fn app<'a>(said: &str, installed: &'a [String]) -> Option<&'a str> {
 
 /// Roughly how it sounds, in Latin letters: "дискорд" and "Discord" come out the same.
 fn sound(text: &str) -> String {
-    let text = [("ph", "f"), ("ck", "k"), ("ea", "i"), ("ee", "i"), ("oo", "u")].iter().fold(text.to_string(), |t, (two, one)| t.replace(two, one));
+    let text = [("ph", "f"), ("ck", "k"), ("ea", "i"), ("ee", "i"), ("oo", "u")]
+        .iter()
+        .fold(text.to_string(), |t, (two, one)| t.replace(two, one));
     let mut result = String::new();
     for c in text.chars() {
         let latin = match c {
-            'а' => "a", 'б' => "b", 'в' => "v", 'г' => "g", 'д' => "d", 'е' | 'э' | 'ё' => "e", 'ж' => "j", 'з' => "z", 'и' | 'й' | 'ы' => "i",
-            'к' => "k", 'л' => "l", 'м' => "m", 'н' => "n", 'о' => "o", 'п' => "p", 'р' => "r", 'с' => "s", 'т' => "t", 'у' => "u", 'ф' => "f",
-            'х' => "h", 'ц' => "ts", 'ч' => "ch", 'ш' | 'щ' => "sh", 'ю' => "iu", 'я' => "ia", 'ь' | 'ъ' => "",
-            'c' | 'q' => "k", 'w' => "v", 'x' => "ks", 'y' => "i",
+            'а' => "a",
+            'б' => "b",
+            'в' => "v",
+            'г' | 'ґ' => "g",
+            'д' => "d",
+            'е' | 'э' | 'ё' | 'є' => "e",
+            'ж' => "j",
+            'з' => "z",
+            'и' | 'й' | 'ы' | 'і' | 'ї' => "i",
+            'к' => "k",
+            'л' => "l",
+            'м' => "m",
+            'н' => "n",
+            'о' => "o",
+            'п' => "p",
+            'р' => "r",
+            'с' => "s",
+            'т' => "t",
+            'у' => "u",
+            'ф' => "f",
+            'х' => "h",
+            'ц' => "ts",
+            'ч' => "ch",
+            'ш' | 'щ' => "sh",
+            'ю' => "iu",
+            'я' => "ia",
+            'ь' | 'ъ' => "",
+            'c' | 'q' => "k",
+            'w' => "v",
+            'x' => "ks",
+            'y' => "i",
             c if c.is_alphanumeric() => {
                 result.push(c);
                 continue;
@@ -127,15 +275,35 @@ mod tests {
     use super::*;
 
     fn found(said: &str) -> Option<String> {
-        let installed = ["Safari", "Google Chrome", "Discord", "Figma", "Spotify", "Telegram", "Notes", "Visual Studio Code", "Zed", "Steam", "Obsidian"];
+        let installed = [
+            "Safari",
+            "Google Chrome",
+            "Discord",
+            "Figma",
+            "Spotify",
+            "Telegram",
+            "Notes",
+            "Visual Studio Code",
+            "Zed",
+            "Steam",
+            "Obsidian",
+        ];
         app(said, &installed.map(String::from)).map(String::from)
     }
 
     #[test]
     fn apps_said_in_russian() {
         for (said, name) in [
-            ("сафари", "Safari"), ("хром", "Google Chrome"), ("дискорд", "Discord"), ("фигма", "Figma"), ("спотифай", "Spotify"),
-            ("телегу", "Telegram"), ("заметки", "Notes"), ("обсидиан", "Obsidian"), ("зед", "Zed"), ("стим", "Steam"),
+            ("сафари", "Safari"),
+            ("хром", "Google Chrome"),
+            ("дискорд", "Discord"),
+            ("фигма", "Figma"),
+            ("спотифай", "Spotify"),
+            ("телегу", "Telegram"),
+            ("заметки", "Notes"),
+            ("обсидиан", "Obsidian"),
+            ("зед", "Zed"),
+            ("стим", "Steam"),
         ] {
             assert_eq!(found(said).as_deref(), Some(name), "{said}");
         }
@@ -147,6 +315,26 @@ mod tests {
         for other in ["холодильник", "фотошоп", "к", "", "!!!"] {
             assert_eq!(found(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_kind_of_app_is_enough() {
+        for (own, others) in [("TextEdit", "Safari"), ("Notepad", "Paint"), ("Text Editor", "Files"), ("Mousepad", "Thunar")] {
+            for said in ["текстовый редактор", "Text Editor", "texteditor"] {
+                assert_eq!(app(said, &[others.to_string(), own.into()]), Some(own), "{said}");
+            }
+        }
+        assert_eq!(app("почтовый клиент", &["Thunderbird".to_string()]), Some("Thunderbird"));
+        assert_eq!(app("текстовый редактор", &["Safari".to_string()]), None);
+    }
+
+    #[test]
+    fn a_browser_like_chrome_will_do() {
+        let only_helium = ["Helium".to_string(), "Zed".into()];
+        for said in ["хелиум", "helium", "хром", "chrome"] {
+            assert_eq!(app(said, &only_helium), Some("Helium"), "{said}");
+        }
+        assert_eq!(app("хром", &["Helium".to_string(), "Google Chrome".into()]), Some("Google Chrome"));
     }
 
     #[test]

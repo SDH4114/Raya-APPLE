@@ -9,16 +9,32 @@ const MOST: usize = 50;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "undo", rename_all = "snake_case")]
 pub enum Opposite {
-    Volume { level: u8, is_muted: bool },
+    Volume {
+        level: u8,
+        is_muted: bool,
+    },
     /// It wasn't running before.
-    CloseApp { name: String },
-    OpenApp { name: String },
+    CloseApp {
+        name: String,
+    },
+    OpenApp {
+        name: String,
+    },
     /// What the file held before; `None` when there was no such file.
-    Restore { path: PathBuf, before: Option<String> },
-    CancelReminder { id: String },
-    Forget { fact: String },
+    Restore {
+        path: PathBuf,
+        before: Option<String>,
+    },
+    CancelReminder {
+        id: String,
+    },
+    Forget {
+        fact: String,
+    },
     /// Nothing can reverse it, and she says so rather than skip to something older.
-    Nothing { why: String },
+    Nothing {
+        why: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
