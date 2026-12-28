@@ -1,0 +1,35 @@
+[package]
+name = "raya-hands"
+description = "What Raya does on the computer: apps, sound, windows, mouse and keyboard, on each system in its own way."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+raya-core.workspace = true
+starship-battery = "0.10"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+enigo = { version = "0.6", default-features = false }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray", "NSURL"] }
+
+[target.'cfg(windows)'.dependencies]
+enigo = { version = "0.6", default-features = false }
+uiautomation = "0.26"
+# The version uiautomation uses too.
+windows = { version = "0.101", features = [
+    "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Shutdown", "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+atspi = { version = "0.30", default-features = false, features = ["proxies", "connection", "zbus"] }
+enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
+async-io = "2"
+futures-lite = "2"
+x11rb = "0.13"
